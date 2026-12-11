@@ -1,0 +1,62 @@
+{
+  "name": "datadan",
+  "private": true,
+  "version": "0.1.0",
+  "author": "Dan Zabrotski",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/danzabrotski/datadan.git"
+  },
+  "type": "module",
+  "imports": {
+    "#components/*": "./src/components/*.ts",
+    "#domain/*": "./src/domain/*.ts",
+    "#queries/*": "./src/queries/*.ts",
+    "#services/*": "./src/services/*.ts",
+    "#drivers/*": "./src/drivers/*.ts"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@lezer/highlight": "^1.2.5",
+    "@tauri-apps/api": "~2.12.5",
+    "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "~2.8.4",
+    "codemirror": "^6.0.2",
+    "effect": "^4.2.1"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "^4.2.1",
+    "@effect/ui-devtools": "^4.2.1",
+    "@effect/vitest": "^4.2.1",
+    "@iconify-json/simple-icons": "^1.2.106",
+    "@iconify-json/solar": "^1.2.18",
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2",
+    "@types/node": "^26.6.11",
+    "happy-dom": "^21.0.4",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~7.0.2",
+    "unplugin-icons": "^24.0.0",
+    "vite": "^8.0.16",
+    "vitest": "^5.1.2"
+  }
+}

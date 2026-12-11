@@ -1,0 +1,2 @@
+# Transient lock and session files; never committed.
+.locks/

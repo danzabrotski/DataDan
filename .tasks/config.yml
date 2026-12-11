@@ -1,0 +1,55 @@
+# .tasks convention v2. See `tasks --help` or .tasks/README.md.
+version: 2
+
+# Default scope for `list`, `ready`, `tree` and `claim --next`: a group or task path; keeps them to this tree.
+# scope: auth-rework
+
+# Minutes without a heartbeat after which a claim counts as orphaned.
+# session_timeout_minutes: 30
+
+# Days after which a resolved task is expected to be archived: validate reports
+# older ones, and tasks archive --resolved-before without a value uses it.
+# archive_resolved_after_days: 30
+
+# The actors tasks may be assigned to, each with a line on who they are. Once
+# any is listed, assign, handoff, new --assign and --as refuse other names, and
+# a write under a name the roster lacks is refused: name yourself once with
+# git config --global tasks.actor <name>.
+# A listed actor is a person unless it is `agent` or carries `type: agent`
+# (codex: { type: agent, description: a second coding agent }): a person's
+# pause keeps the task for them, an agent's leaves it free.
+# actors:
+#   danzabrotski:
+#   agent: the coding agent
+
+# The owners of this tree: people who may write to any task that no live claim
+# protects, whoever it is assigned to. With an owner listed, a person replans
+# what was given to the agent without --force. Listed actors, persons only.
+# owners: [danzabrotski]
+
+# Where the project's documentation lives, by name, as paths relative to this
+# project's root (a path may leave the repository: ../api-docs); an agent
+# brings the listed documentation up to date before done.
+# docs:
+#   engineering: docs/engineering
+
+# The outside events a task may wait for without being handed to anyone: a
+# commit, a merge, a deploy, an answer in chat, a third party's reply. Each
+# event has its rule in one line, or a description with the file the rule is
+# written in and a command of the project that checks it. Declaring the key
+# lets a task wait (tasks pause <task> --until landing --by danzabrotski); a CLI
+# older than the key refuses the tree.
+# events:
+#   landing: danzabrotski commits and opens the pull request; over when it is merged
+#   answer:
+#     description: danzabrotski answers outside the tree; quoted in the message
+#     rule: docs/tasks-rules.md
+
+# The project's own frontmatter keys, beside the ten the convention defines.
+# Once any is listed, validate reports a key outside the list as an error and
+# the listed ones not at all; a task object carries them as custom_fields.
+# custom_fields: [review_ticket, estimate_days]
+
+# Sibling trees by alias, as paths relative to this project's root.
+# projects:
+#   backend: ../backend

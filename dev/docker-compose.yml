@@ -1,0 +1,41 @@
+# DataDan development database: PostgreSQL 16 with SSL on (the image's
+# snakeoil certificate) and a realistic sample database loaded from initdb/.
+#
+#   host localhost, port 54329, user datadan, password datadan, database sample
+#
+# Use dev/db.sh up | down | reset | psql.
+name: datadan-dev
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: datadan-postgres
+    environment:
+      POSTGRES_USER: datadan
+      POSTGRES_PASSWORD: datadan
+      POSTGRES_DB: sample
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem
+      - -c
+      - ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
+    ports:
+      - "54329:5432"
+    shm_size: 256mb
+    volumes:
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # TCP, not the socket: during init the temporary server only listens on
+      # the socket, so this turns healthy once the sample data is loaded.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U datadan -d sample"]
+      interval: 2s
+      timeout: 3s
+      retries: 150
+      start_period: 5s
+
+volumes:
+  pgdata:

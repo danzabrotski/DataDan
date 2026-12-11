@@ -1,0 +1,686 @@
+/**
+ * The root: sidebar (explorer), tabbed workspace, status bar, command
+ * palette and the connection editor. Owns the workspace (tabs, layout,
+ * theme), restores it on launch and saves it as it changes, holds the
+ * global shortcuts and the running-query timer.
+ */
+import { ToastProvider } from "effect/ui/kit"
+import { Command, Component, Subscription, UiSchema } from "effect/ui"
+import { Html, HtmlHead, HtmlSubscription } from "effect/ui/html"
+import { Cause, Clock, Effect, Layer, Option, Schema, Stream } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import logoUrl from "../src-tauri/icons/128x128@2x.png"
+import { Icon } from "./components/Icon.ts"
+import { brands, icons } from "./components/icons.ts"
+import { Button, Kbd } from "./components/ui.ts"
+import { ConnectionProfile } from "./domain/Connection.ts"
+import { TransactionStatus } from "./domain/Result.ts"
+import {
+  defaultSidebarWidth,
+  maxSidebarWidth,
+  minSidebarWidth,
+  Theme,
+  type WorkspaceState,
+  WorkspaceState as WorkspaceStateSchema,
+  WorkspaceTab
+} from "./domain/Workspace.ts"
+import { ConnectionEditor } from "./features/connections/ConnectionEditor.ts"
+import { SqlConsole } from "./features/console/SqlConsole.ts"
+import { NewConsoleRequest, OpenObjectRequest } from "./features/events.ts"
+import { Explorer } from "./features/explorer/Explorer.ts"
+import { DataGrid } from "./features/grid/DataGrid.ts"
+import { CommandPalette, PaletteAction } from "./features/palette/CommandPalette.ts"
+import { StructureView } from "./features/structure/StructureView.ts"
+import { ListConnections, OpenSession } from "./queries/Connections.ts"
+import { Backend } from "./services/Backend.ts"
+import { StatusBar } from "./shell/StatusBar.ts"
+import { TabBar } from "./shell/TabBar.ts"
+import {
+  activeTab,
+  closeTab,
+  closeTabsWhere,
+  consoleTab,
+  cycleTab,
+  dataTab,
+  nextConsoleNumber,
+  openTab,
+  structureTab
+} from "./shell/workspace.ts"
+
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
+
+export const Shortcut = Schema.Literals([
+  "palette",
+  "newConsole",
+  "closeTab",
+  "nextTab",
+  "previousTab",
+  "toggleSidebar",
+  "newConnection"
+])
+export type Shortcut = typeof Shortcut.Type
+
+const Running = Schema.Struct({ queryId: Schema.String, label: Schema.String, elapsedMs: Schema.Number })
+
+export const AppMessage = UiSchema.TaggedEnum({
+  NeededWorkspace: {},
+  CompletedLoadWorkspace: { state: Schema.NullOr(WorkspaceStateSchema) },
+  ChangedSystemTheme: { dark: Schema.Boolean },
+  PickedTheme: { theme: Theme },
+  ClickedTab: { id: Schema.String },
+  ClickedCloseTab: { id: Schema.String },
+  PressedShortcut: { shortcut: Shortcut },
+  PressedTabNumber: { index: Schema.Number },
+  ClickedToggleSidebar: {},
+  PressedSidebarResizer: { x: Schema.Number },
+  MovedSidebarResizer: { x: Schema.Number },
+  ReleasedSidebarResizer: {},
+  ClickedNewConsole: {},
+  ClickedOpenPalette: {},
+  RequestedOpenObjectExplorer: OpenObjectRequest,
+  RequestedNewConsoleExplorer: NewConsoleRequest,
+  RequestedNewConnectionExplorer: {},
+  RequestedEditConnectionExplorer: { connectionId: Schema.String },
+  ChangedExpandedExplorer: { expanded: Schema.Array(Schema.String) },
+  DisconnectedExplorer: { connectionId: Schema.String },
+  DeletedConnectionExplorer: { connectionId: Schema.String },
+  SavedConnectionEditor: { profile: ConnectionProfile },
+  RequestedCloseConnectionEditor: {},
+  RequestedOpenObjectTab: OpenObjectRequest,
+  RequestedNewConsoleTab: NewConsoleRequest,
+  StartedQueryConsole: { tabId: Schema.String, queryId: Schema.String, label: Schema.String },
+  FinishedQueryConsole: { tabId: Schema.String },
+  ChangedTransactionConsole: { tabId: Schema.String, status: TransactionStatus },
+  UpdatedDraftConsole: { tabId: Schema.String, sql: Schema.String },
+  Ticked: { tabId: Schema.String, elapsedMs: Schema.Number },
+  ClickedCancelQuery: { tabId: Schema.String },
+  ClickedReloadTab: { tabId: Schema.String },
+  RequestedClosePalette: {},
+  PickedPaletteAction: { action: PaletteAction }
+})
+export type AppMessage = typeof AppMessage.Type
+
+const Editor = Schema.Struct({
+  /** Re-keys the editor so each opening starts fresh. */
+  key: Schema.String,
+  open: Schema.Boolean,
+  connectionId: Schema.NullOr(Schema.String)
+})
+
+export const AppModel = Schema.Struct({
+  loaded: Schema.Boolean,
+  tabs: Schema.Array(WorkspaceTab),
+  activeTabId: Schema.NullOr(Schema.String),
+  sidebarWidth: Schema.Number,
+  sidebarVisible: Schema.Boolean,
+  resizing: Schema.NullOr(Schema.Struct({ startX: Schema.Number, startWidth: Schema.Number })),
+  theme: Theme,
+  systemDark: Schema.Boolean,
+  expanded: Schema.Array(Schema.String),
+  editor: Editor,
+  editorCount: Schema.Number,
+  paletteOpen: Schema.Boolean,
+  running: Schema.Record(Schema.String, Running),
+  transactions: Schema.Record(Schema.String, TransactionStatus),
+  /** Bumped to restart a tab that failed. */
+  tabEpochs: Schema.Record(Schema.String, Schema.Number)
+})
+export type AppModel = typeof AppModel.Type
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+export class LoadWorkspace extends Command.Service<LoadWorkspace>()("app/LoadWorkspace", { success: AppMessage, mode: "switch" }) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const backend = yield* Backend
+    const decode = Schema.decodeUnknownOption(WorkspaceStateSchema)
+    return () =>
+      backend.loadWorkspace.pipe(
+        Effect.map((raw) => Option.getOrNull(decode(raw))),
+        Effect.orElseSucceed(() => null),
+        Effect.map((state) => AppMessage.CompletedLoadWorkspace({ state }))
+      )
+  }))
+}
+
+/** Saves the workspace after it holds still for half a second (`switch` cancels the waiting save). */
+export class SaveWorkspace extends Command.Service<SaveWorkspace>()("app/SaveWorkspace", {
+  args: { state: WorkspaceStateSchema },
+  mode: "switch"
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const backend = yield* Backend
+    const encode = Schema.encodeEffect(WorkspaceStateSchema)
+    return ({ state }) =>
+      Effect.sleep("500 millis").pipe(
+        Effect.andThen(encode(state)),
+        Effect.flatMap((encoded) => backend.saveWorkspace(encoded)),
+        Effect.ignore
+      )
+  }))
+}
+
+export class CancelQuery extends Command.Service<CancelQuery>()("app/CancelQuery", { args: { queryId: Schema.String } }) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const backend = yield* Backend
+    return ({ queryId }) => Effect.ignore(backend.cancelQuery(queryId))
+  }))
+}
+
+/** Closes a console tab's own server connection (its session is reopened idempotently). */
+export class CloseConsoleConnection extends Command.Service<CloseConsoleConnection>()("app/CloseConsoleConnection", {
+  args: { connectionId: Schema.String, database: Schema.String, consoleId: Schema.String }
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const backend = yield* Backend
+    return ({ connectionId, consoleId, database }) =>
+      backend.openSession(connectionId, database).pipe(
+        Effect.flatMap((session) => backend.closeConsole(session.sessionId, consoleId)),
+        Effect.ignore
+      )
+  }))
+}
+
+/** The Commands that release what a closing tab holds on the server. */
+const releaseTab = (model: AppModel, id: string) => {
+  const tab = model.tabs.find((t) => t.id === id)
+  return tab?._tag === "Console"
+    ? [CloseConsoleConnection.make({ connectionId: tab.connectionId, database: tab.database, consoleId: tab.id })]
+    : []
+}
+
+const snapshot = (model: AppModel): WorkspaceState => ({
+  version: 1,
+  tabs: model.tabs,
+  activeTabId: model.activeTabId,
+  sidebarWidth: model.sidebarWidth,
+  sidebarVisible: model.sidebarVisible,
+  theme: model.theme,
+  expanded: model.expanded
+})
+
+const resolvedTheme = (model: AppModel): "light" | "dark" =>
+  model.theme === "system" ? (model.systemDark ? "dark" : "light") : model.theme
+
+const AppDef = Html.component({
+  name: "App",
+  model: AppModel,
+  message: AppMessage,
+  queries: {
+    connections: { query: ListConnections, args: () => ({}) },
+    activeSession: {
+      query: OpenSession,
+      args: ({ model }) => {
+        const tab = activeTab(model)
+        return tab === undefined ? undefined : { connectionId: tab.connectionId, database: tab.database }
+      }
+    }
+  }
+})
+
+/** Saves the workspace as the steps before it left it: `$.combine(() => next, persist)`. */
+const persist = AppDef.update(($) => $.run(SaveWorkspace.make({ state: snapshot($.model) })))
+
+/** The connection a new console starts on: the active tab's, else the first expanded one. */
+const consoleTarget = (model: AppModel, connections: ReadonlyArray<ConnectionProfile>) => {
+  const tab = activeTab(model)
+  if (tab !== undefined) return { connectionId: tab.connectionId, database: tab.database }
+  for (const id of model.expanded) {
+    const match = /^\["c","(.+)"\]$/.exec(id)
+    const profile = match === null ? undefined : connections.find((p) => p.id === match[1])
+    if (profile !== undefined) return { connectionId: profile.id, database: profile.database }
+  }
+  const first = connections[0]
+  return first === undefined ? null : { connectionId: first.id, database: first.database }
+}
+
+const connectionsOf = (queries: { readonly connections: AsyncResult.AsyncResult<ReadonlyArray<ConnectionProfile>, unknown> }) =>
+  AsyncResult.isSuccess(queries.connections) ? queries.connections.value : []
+
+const openEditor = (model: AppModel, connectionId: string | null): AppModel => ({
+  ...model,
+  editorCount: model.editorCount + 1,
+  editor: { key: `editor-${model.editorCount + 1}`, open: true, connectionId }
+})
+
+export const AppNoDeps = AppDef.make({
+  init: ($) =>
+    $.set({
+      loaded: false,
+      tabs: [],
+      activeTabId: null,
+      sidebarWidth: defaultSidebarWidth,
+      sidebarVisible: true,
+      resizing: null,
+      theme: "system" as const,
+      systemDark: false,
+      expanded: [],
+      editor: { key: "editor-0", open: false, connectionId: null },
+      editorCount: 0,
+      paletteOpen: false,
+      running: {},
+      transactions: {},
+      tabEpochs: {}
+    }),
+  update: {
+    // From the `loadWorkspace` subscription, not `init`: a hot reload keeps the Model but
+    // doesn't rerun `init`'s Commands, so a load it interrupted would never finish.
+    NeededWorkspace: ($) => $.model.loaded ? $.model : $.run(LoadWorkspace.make()),
+    CompletedLoadWorkspace: ($, { state }) =>
+      state === null
+        ? $.evolve({ loaded: true })
+        : $.evolve({
+          loaded: true,
+          tabs: state.tabs,
+          activeTabId: state.activeTabId,
+          sidebarWidth: Math.min(maxSidebarWidth, Math.max(minSidebarWidth, state.sidebarWidth)),
+          sidebarVisible: state.sidebarVisible,
+          theme: state.theme,
+          expanded: state.expanded
+        }),
+    ChangedSystemTheme: ($, { dark }) => $.evolve({ systemDark: dark }),
+    PickedTheme: ($, { theme }) => $.combine(() => ({ ...$.model, theme }), persist),
+    ClickedTab: ($, { id }) => $.combine(() => ({ ...$.model, activeTabId: id }), persist),
+    ClickedCloseTab: ($, { id }) => $.combine(() => closeTabAndState($.model, id), persist).run(...releaseTab($.model, id)),
+    PressedShortcut: ($, { shortcut }) => {
+      switch (shortcut) {
+        case "palette":
+          return $.evolve({ paletteOpen: !$.model.paletteOpen })
+        case "newConsole":
+          return $.combine(() => newConsole($.model, connectionsOf($.queries)), persist)
+        case "closeTab":
+          return $.model.activeTabId === null
+            ? $.model
+            : $.combine(() => closeTabAndState($.model, $.model.activeTabId ?? ""), persist)
+              .run(...releaseTab($.model, $.model.activeTabId))
+        case "nextTab":
+          return $.combine(() => cycleTab($.model, 1), persist)
+        case "previousTab":
+          return $.combine(() => cycleTab($.model, -1), persist)
+        case "toggleSidebar":
+          return $.combine(() => ({ ...$.model, sidebarVisible: !$.model.sidebarVisible }), persist)
+        case "newConnection":
+          return $.set(openEditor($.model, null))
+      }
+    },
+    PressedTabNumber: ($, { index }) => {
+      const tab = index === 9 ? $.model.tabs.at(-1) : $.model.tabs[index - 1]
+      return tab === undefined ? $.model : $.combine(() => ({ ...$.model, activeTabId: tab.id }), persist)
+    },
+    ClickedToggleSidebar: ($) => $.combine(() => ({ ...$.model, sidebarVisible: !$.model.sidebarVisible }), persist),
+    PressedSidebarResizer: ($, { x }) => $.evolve({ resizing: { startX: x, startWidth: $.model.sidebarWidth } }),
+    MovedSidebarResizer: ($, { x }) =>
+      $.model.resizing === null ? $.model : $.evolve({
+        sidebarWidth: Math.round(
+          Math.min(maxSidebarWidth, Math.max(minSidebarWidth, $.model.resizing.startWidth + x - $.model.resizing.startX))
+        )
+      }),
+    ReleasedSidebarResizer: ($) => $.combine(() => ({ ...$.model, resizing: null }), persist),
+    ClickedNewConsole: ($) => $.combine(() => newConsole($.model, connectionsOf($.queries)), persist),
+    ClickedOpenPalette: ($) => $.evolve({ paletteOpen: true }),
+    RequestedOpenObjectExplorer: ($, request) => $.combine(() => openObject($.model, request), persist),
+    RequestedNewConsoleExplorer: ($, { connectionId, database, sql }) =>
+      $.combine(() => newConsoleOn($.model, connectionId, database, sql), persist),
+    RequestedNewConnectionExplorer: ($) => $.set(openEditor($.model, null)),
+    RequestedEditConnectionExplorer: ($, { connectionId }) => $.set(openEditor($.model, connectionId)),
+    ChangedExpandedExplorer: ($, { expanded }) => $.combine(() => ({ ...$.model, expanded }), persist),
+    DisconnectedExplorer: ($, { connectionId }) =>
+      $.combine(() => closeTabsWhere($.model, (tab) => tab.connectionId === connectionId), persist),
+    DeletedConnectionExplorer: ($, { connectionId }) =>
+      $.combine(() => closeTabsWhere($.model, (tab) => tab.connectionId === connectionId), persist),
+    // The explorer expands a new connection itself; saving drops the profile's
+    // sessions in the backend, so open tabs reconnect with the new settings.
+    SavedConnectionEditor: ($) => $.evolve({ editor: { ...$.model.editor, open: false } }),
+    RequestedCloseConnectionEditor: ($) => $.evolve({ editor: { ...$.model.editor, open: false } }),
+    RequestedOpenObjectTab: ($, request) => $.combine(() => openObject($.model, request), persist),
+    RequestedNewConsoleTab: ($, { connectionId, database, sql }) =>
+      $.combine(() => newConsoleOn($.model, connectionId, database, sql), persist),
+    StartedQueryConsole: ($, { label, queryId, tabId }) =>
+      $.evolve({ running: { ...$.model.running, [tabId]: { queryId, label, elapsedMs: 0 } } }),
+    FinishedQueryConsole: ($, { tabId }) => {
+      const { [tabId]: _, ...running } = $.model.running
+      return $.evolve({ running })
+    },
+    ChangedTransactionConsole: ($, { status, tabId }) =>
+      $.evolve({ transactions: { ...$.model.transactions, [tabId]: status } }),
+    UpdatedDraftConsole: ($, { sql, tabId }) =>
+      $.combine(() => ({
+        ...$.model,
+        tabs: $.model.tabs.map((tab) => tab.id === tabId && tab._tag === "Console" ? { ...tab, sql } : tab)
+      }), persist),
+    Ticked: ($, { elapsedMs, tabId }) => {
+      const run = $.model.running[tabId]
+      return run === undefined ? $.model : $.evolve({ running: { ...$.model.running, [tabId]: { ...run, elapsedMs } } })
+    },
+    ClickedReloadTab: ($, { tabId }) =>
+      $.evolve({ tabEpochs: { ...$.model.tabEpochs, [tabId]: ($.model.tabEpochs[tabId] ?? 0) + 1 } }),
+    ClickedCancelQuery: ($, { tabId }) => {
+      const run = $.model.running[tabId]
+      return run === undefined ? $.model : $.run(CancelQuery.make({ queryId: run.queryId }))
+    },
+    RequestedClosePalette: ($) => $.evolve({ paletteOpen: false }),
+    PickedPaletteAction: ($, { action }) => {
+      const closed = { ...$.model, paletteOpen: false }
+      switch (action._tag) {
+        case "OpenObject":
+          return $.combine(() => openObject(closed, { target: action.target, view: action.view, where: "" }), persist)
+        case "SwitchTab":
+          return $.combine(() => ({ ...closed, activeTabId: action.tabId }), persist)
+        case "NewConsole":
+          return $.combine(() => newConsoleOn(closed, action.connectionId, action.database, ""), persist)
+        case "NewConnection":
+          return $.set(openEditor(closed, null))
+        case "EditConnection":
+          return $.set(openEditor(closed, action.connectionId))
+        case "SetTheme":
+          return $.combine(() => ({ ...closed, theme: action.theme }), persist)
+        case "ToggleSidebar":
+          return $.combine(() => ({ ...closed, sidebarVisible: !closed.sidebarVisible }), persist)
+        case "CloseTab":
+          return closed.activeTabId === null
+            ? $.set(closed)
+            : $.combine(() => closeTabAndState(closed, closed.activeTabId ?? ""), persist)
+              .run(...releaseTab(closed, closed.activeTabId))
+      }
+    }
+  },
+  subscriptions: ({ model }) => [
+    // Starts once at mount, and again after a hot reload, until the workspace has loaded.
+    !model.loaded && Subscription.make("loadWorkspace", Stream.make(AppMessage.NeededWorkspace())),
+    HtmlSubscription.onMediaQuery("(prefers-color-scheme: dark)", (dark) => AppMessage.ChangedSystemTheme({ dark })),
+    HtmlSubscription.onDocument("keydown", ({ alt, ctrl, key, meta, shift }) => {
+      const mod = isMac ? meta && !ctrl : ctrl && !meta
+      if (!mod || alt) return undefined
+      const lower = key.toLowerCase()
+      if (lower === "k") return AppMessage.PressedShortcut({ shortcut: "palette" })
+      if (lower === "t") return AppMessage.PressedShortcut({ shortcut: "newConsole" })
+      if (lower === "w") return AppMessage.PressedShortcut({ shortcut: "closeTab" })
+      if (lower === "b") return AppMessage.PressedShortcut({ shortcut: "toggleSidebar" })
+      if (lower === "n" && !shift) return AppMessage.PressedShortcut({ shortcut: "newConnection" })
+      if (shift && (key === "]" || key === "}")) return AppMessage.PressedShortcut({ shortcut: "nextTab" })
+      if (shift && (key === "[" || key === "{")) return AppMessage.PressedShortcut({ shortcut: "previousTab" })
+      if (/^[1-9]$/.test(key)) return AppMessage.PressedTabNumber({ index: Number(key) })
+      return undefined
+    }, { preventDefault: true }),
+    HtmlSubscription.onDocument("keydown", ({ ctrl, key, shift }) =>
+      ctrl && key === "Tab" ? AppMessage.PressedShortcut({ shortcut: shift ? "previousTab" : "nextTab" }) : undefined,
+      { preventDefault: true, capture: true }),
+    ...Object.entries(model.running).map(([tabId, run]) =>
+      Subscription.make(
+        `timer:${tabId}:${run.queryId}`,
+        Stream.unwrap(Effect.map(Clock.currentTimeMillis, (start) =>
+          Stream.tick("100 millis").pipe(
+            Stream.mapEffect(() =>
+              Effect.map(Clock.currentTimeMillis, (now): AppMessage => AppMessage.Ticked({ tabId, elapsedMs: now - start }))
+            )
+          )
+        ))
+      )
+    )
+  ],
+  head: ({ model }) => [HtmlHead.htmlData("data-theme", resolvedTheme(model))],
+  view: (h, model) => {
+    const connections = connectionsOf(h.queries)
+    const active = activeTab(model)
+    const profileOf = (id: string) => connections.find((p) => p.id === id)
+    const session = AsyncResult.isSuccess(h.queries.activeSession) ? h.queries.activeSession.value : null
+    return ToastProvider(h, {
+      view: (toastProvider) =>
+        h.div.class(
+          "grid h-full",
+          model.resizing !== null && "cursor-col-resize select-none"
+        ).attr(
+          "style",
+          `grid-template-columns:${model.sidebarVisible ? `${model.sidebarWidth}px` : "0px"} 1fr;grid-template-rows:1fr var(--statusbar-h)`
+        ).children(
+          // Sidebar
+          h.aside.class(
+            "relative row-span-1 flex min-h-0 flex-col overflow-hidden border-r border-border bg-bg-sidebar",
+            !model.sidebarVisible && "invisible"
+          ).attr("aria-label", "Sidebar").children(
+            // Title-bar space for the window controls (overlay title bar on macOS).
+            h.div.class("h-[38px] shrink-0").attr("data-tauri-drag-region", ""),
+            model.loaded
+              ? Explorer(h, {
+                key: "explorer",
+                props: { initialExpanded: model.expanded },
+                onEmit: {
+                  RequestedOpenObject: (request) => AppMessage.RequestedOpenObjectExplorer(request),
+                  RequestedNewConsole: (request) => AppMessage.RequestedNewConsoleExplorer(request),
+                  RequestedNewConnection: () => AppMessage.RequestedNewConnectionExplorer(),
+                  RequestedEditConnection: ({ connectionId }) => AppMessage.RequestedEditConnectionExplorer({ connectionId }),
+                  ChangedExpanded: ({ expanded }) => AppMessage.ChangedExpandedExplorer({ expanded }),
+                  Disconnected: ({ connectionId }) => AppMessage.DisconnectedExplorer({ connectionId }),
+                  DeletedConnection: ({ connectionId }) => AppMessage.DeletedConnectionExplorer({ connectionId })
+                }
+              })
+              : null,
+            // Resize handle
+            h.div.class(
+              "absolute inset-y-0 -right-[3px] z-10 w-[6px] cursor-col-resize",
+              "after:absolute after:inset-y-0 after:left-[2px] after:w-[2px] after:bg-accent after:opacity-0 after:transition-opacity",
+              "hover:after:opacity-60",
+              model.resizing !== null && "after:opacity-100"
+            ).attrs({ role: "separator", "aria-orientation": "vertical", "aria-label": "Resize sidebar" })
+              .on("pointerdown", ({ x }) => AppMessage.PressedSidebarResizer({ x }), { preventDefault: true, capturePointer: true })
+              .on("pointermove", ({ x }) => model.resizing === null ? undefined : AppMessage.MovedSidebarResizer({ x }))
+              .on("pointerup", AppMessage.ReleasedSidebarResizer())
+              .on("pointercancel", AppMessage.ReleasedSidebarResizer())
+          ),
+          // Workspace
+          h.main.class("flex min-h-0 min-w-0 flex-col bg-bg").children(
+            TabBar(h, {
+              tabs: model.tabs,
+              activeTabId: model.activeTabId,
+              sidebarVisible: model.sidebarVisible,
+              running: model.running,
+              colorOf: (id) => profileOf(id)?.color ?? null,
+              onSelect: (id) => AppMessage.ClickedTab({ id }),
+              onClose: (id) => AppMessage.ClickedCloseTab({ id }),
+              onToggleSidebar: AppMessage.ClickedToggleSidebar(),
+              onNewConsole: AppMessage.ClickedNewConsole(),
+              onOpenPalette: AppMessage.ClickedOpenPalette(),
+              theme: model.theme,
+              onPickTheme: (theme) => AppMessage.PickedTheme({ theme })
+            }),
+            h.div.class("relative min-h-0 flex-1").children(
+              model.tabs.length === 0
+                ? Welcome(h, connections.length)
+                : model.tabs.map((tab) => {
+                  const isActive = tab.id === model.activeTabId
+                  const childKey = `${tab.id}#${model.tabEpochs[tab.id] ?? 0}`
+                  const fallback = (failure: AsyncResult.Failure<never, unknown>) => TabFailure(h, tab.id, failure)
+                  return h.div
+                    .key(tab.id)
+                    .class("absolute inset-0 flex flex-col")
+                    .attrs({ role: "tabpanel", id: h.id("panel", tab.id), "aria-labelledby": h.id("tab", tab.id) })
+                    .attr("hidden", isActive ? undefined : "")
+                    .children(
+                      tab._tag === "Data"
+                        ? DataGrid(h, {
+                          key: childKey,
+                          fallback,
+                          props: { tab, active: isActive },
+                          onEmit: {
+                            RequestedOpenObject: (request) => AppMessage.RequestedOpenObjectTab(request),
+                            RequestedNewConsole: (request) => AppMessage.RequestedNewConsoleTab(request)
+                          }
+                        })
+                        : tab._tag === "Structure"
+                        ? StructureView(h, {
+                          key: childKey,
+                          fallback,
+                          props: { tab, active: isActive },
+                          onEmit: { RequestedOpenObject: (request) => AppMessage.RequestedOpenObjectTab(request) }
+                        })
+                        : SqlConsole(h, {
+                          key: childKey,
+                          fallback,
+                          props: { tab, active: isActive, elapsedMs: model.running[tab.id]?.elapsedMs ?? 0 },
+                          onEmit: {
+                            StartedQuery: ({ label, queryId }) => AppMessage.StartedQueryConsole({ tabId: tab.id, queryId, label }),
+                            FinishedQuery: () => AppMessage.FinishedQueryConsole({ tabId: tab.id }),
+                            ChangedTransaction: ({ status }) => AppMessage.ChangedTransactionConsole({ tabId: tab.id, status }),
+                            UpdatedDraft: ({ sql }) => AppMessage.UpdatedDraftConsole({ tabId: tab.id, sql })
+                          }
+                        })
+                    )
+                })
+            )
+          ),
+          StatusBar(h, {
+            profile: active === undefined ? null : profileOf(active.connectionId) ?? null,
+            database: active?.database ?? null,
+            session,
+            sessionPending: active !== undefined && AsyncResult.isInitial(h.queries.activeSession),
+            transaction: active === undefined ? null : model.transactions[active.id] ?? null,
+            running: active === undefined ? null : model.running[active.id] ?? null,
+            onCancel: active === undefined ? null : AppMessage.ClickedCancelQuery({ tabId: active.id }),
+            tabCount: model.tabs.length
+          }),
+          CommandPalette(h, {
+            key: "palette",
+            props: {
+              open: model.paletteOpen,
+              tabs: model.tabs,
+              expanded: model.expanded,
+              activeTabId: model.activeTabId
+            },
+            onEmit: {
+              RequestedClose: () => AppMessage.RequestedClosePalette(),
+              Picked: ({ action }) => AppMessage.PickedPaletteAction({ action })
+            }
+          }),
+          ConnectionEditor(h, {
+            key: model.editor.key,
+            props: {
+              open: model.editor.open,
+              initialProfile: model.editor.connectionId === null ? null : profileOf(model.editor.connectionId) ?? null
+            },
+            onEmit: {
+              Saved: ({ profile }) => AppMessage.SavedConnectionEditor({ profile }),
+              RequestedClose: () => AppMessage.RequestedCloseConnectionEditor()
+            }
+          }),
+          toastProvider.viewport(h.div.class("pointer-events-none fixed bottom-9 right-3 z-50 flex w-80 flex-col gap-2")).children(
+            toastProvider.toasts.map((toast) =>
+              toastProvider.root({
+                element: h.div.class(
+                  "material motion-pop pointer-events-auto flex items-start gap-2 rounded-lg px-3 py-2.5 text-sm",
+                  "data-[type=error]:border-l-2 data-[type=error]:border-l-danger"
+                ),
+                toast
+              }).children(
+                h.span.class("mt-0.5 text-fg-muted").children(Icon(h, toast.type === "error" ? icons.warning : icons.check, { size: 14 })),
+                h.div.class("flex-1").children(
+                  toastProvider.title({ element: h.p.class("font-medium"), toast }).children(toast.title ?? ""),
+                  toast.description !== undefined &&
+                    toastProvider.description({ element: h.p.class("text-xs text-fg-muted"), toast }).children(toast.description)
+                ),
+                toastProvider.close({ element: h.button.class("text-fg-subtle hover:text-fg").attr("aria-label", "Dismiss"), toast })
+                  .children(Icon(h, icons.close, { size: 14 }))
+              )
+            )
+          )
+        )
+    })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Workspace changes (pure)
+// ---------------------------------------------------------------------------
+
+function openObject(
+  model: AppModel,
+  request: { readonly target: typeof OpenObjectRequest.target.Type; readonly view: "data" | "structure"; readonly where: string }
+): AppModel {
+  return openTab(model, request.view === "data" ? dataTab(request.target, request.where) : structureTab(request.target))
+}
+
+function newConsoleOn(model: AppModel, connectionId: string, database: string, sql: string): AppModel {
+  return openTab(model, consoleTab(nextConsoleNumber(model.tabs), connectionId, database, sql))
+}
+
+function newConsole(model: AppModel, connections: ReadonlyArray<ConnectionProfile>): AppModel {
+  const target = consoleTarget(model, connections)
+  return target === null ? openEditor(model, null) : newConsoleOn(model, target.connectionId, target.database, "")
+}
+
+function closeTabAndState(model: AppModel, id: string): AppModel {
+  const { [id]: _running, ...running } = model.running
+  const { [id]: _transaction, ...transactions } = model.transactions
+  return { ...closeTab(model, id), running, transactions }
+}
+
+/** What a tab shows if its component fails: the cause, and a way to start it again. */
+const TabFailure = AppDef.fragment((h, tabId: string, failure: AsyncResult.Failure<never, unknown>) =>
+  h.div.class("flex h-full flex-col items-center justify-center gap-3 p-8").attr("role", "alert").children(
+    h.p.class("flex items-center gap-1.5 text-sm font-medium text-danger").children(Icon(h, icons.warning, { size: 15 }), "This tab stopped working"),
+    h.pre.class("selectable max-h-64 max-w-3xl overflow-auto rounded-md bg-bg-subtle p-3 font-mono text-2xs text-fg-muted")
+      .children(Cause.pretty(failure.cause)),
+    Button(h, {}).on("click", AppMessage.ClickedReloadTab({ tabId })).children(Icon(h, icons.refresh, { size: 13 }), "Reload tab")
+  )
+)
+
+const socials = [
+  { href: "https://x.com/dantechceo", icon: brands.x, label: "X" },
+  { href: "https://www.instagram.com/dantechceo", icon: brands.instagram, label: "Instagram" },
+  { href: "https://www.youtube.com/@dantechceo", icon: brands.youtube, label: "YouTube" }
+]
+
+const Welcome = AppDef.fragment((h, connectionCount: number) =>
+  h.div.class("flex h-full flex-col items-center justify-center gap-6 p-8 text-center").children(
+    h.div.class("flex flex-col items-center gap-3").children(
+      h.img.class("size-24 select-none").attr("src", logoUrl).attr("alt", "").attr("draggable", "false"),
+      h.div.class("flex flex-col items-center gap-0.5").children(
+        h.h1.class("text-lg font-semibold").children("DataDan"),
+        h.p.class("text-xs text-fg-subtle").children("by Dan Zabrotski")
+      ),
+      h.p.class("max-w-sm text-sm text-fg-muted").children(
+        connectionCount === 0
+          ? "Add a PostgreSQL connection to browse its schemas, data and run SQL."
+          : "Open a table from the sidebar, or start a SQL console."
+      )
+    ),
+    h.div.class("flex gap-2").children(
+      // With no connection yet, adding one is the only next step; after that a console is.
+      connectionCount > 0 &&
+        Button(h, { variant: "primary" }).on("click", AppMessage.ClickedNewConsole()).children(
+          Icon(h, icons.newConsole, { size: 14 }),
+          "New console"
+        ),
+      Button(h, { variant: connectionCount === 0 ? "primary" : "secondary" })
+        .on("click", AppMessage.RequestedNewConnectionExplorer())
+        .children(Icon(h, icons.add, { size: 14 }), "New connection"),
+      Button(h, {}).on("click", AppMessage.ClickedOpenPalette()).children(Icon(h, icons.search, { size: 14 }), "Search")
+    ),
+    h.dl.class("grid grid-cols-[auto_auto] gap-x-4 gap-y-1.5 text-xs text-fg-muted").children(
+      [["⌘K", "Search objects and actions"], ["⌘N", "New connection"], ["⌘T", "New console"], ["⌘↵", "Run statement"], ["⌘W", "Close tab"], ["⌘B", "Toggle sidebar"]]
+        .flatMap(([keys, label]) => [
+          h.dt.key(`k-${keys}`).class("text-right").children(Kbd(h, keys!)),
+          h.dd.key(`d-${keys}`).class("text-left").children(label!)
+        ])
+    ),
+    h.nav.class("flex items-center gap-1 text-fg-subtle").attr("aria-label", "Dan Zabrotski on social media").children(
+      socials.map(({ href, icon, label }) =>
+        h.a.key(label)
+          .class("rounded-md p-1.5 transition-colors hover:bg-bg-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent")
+          .attr("href", href).attr("target", "_blank").attr("rel", "noreferrer").attr("title", label)
+          .children(Icon(h, icon, { size: 15, label }))
+      )
+    )
+  )
+)
+
+export const App = AppNoDeps.pipe(
+  Component.provide(Layer.mergeAll(
+    LoadWorkspace.layer,
+    SaveWorkspace.layer,
+    CancelQuery.layer,
+    CloseConsoleConnection.layer,
+    ListConnections.layer,
+    OpenSession.layer
+  ))
+)
