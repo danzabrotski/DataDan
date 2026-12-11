@@ -23,6 +23,7 @@ import {
   TestResult
 } from "../domain/Connection.ts"
 import { AppErrorWire, BackendError, decodeFailure } from "../domain/Errors.ts"
+import { type IconInput, Project, ProjectIcon, type ProjectInput } from "../domain/Project.ts"
 import {
   type EditStatement,
   EditsResult,
@@ -52,6 +53,20 @@ export interface DetailsRequest {
 }
 
 export interface BackendShape {
+  readonly listProjects: Effect.Effect<ReadonlyArray<Project>, BackendError>
+  /** Creates or renames a project. */
+  saveProject(project: ProjectInput): Effect.Effect<Project, BackendError>
+  /** Deletes a project with its connections and their saved passwords; the last project can't be deleted. */
+  deleteProject(id: string): Effect.Effect<void, BackendError>
+  /** Sets the icon from an image file (an absolute path from the file dialog). */
+  setProjectIconFromFile(projectId: string, path: string): Effect.Effect<Project, BackendError>
+  /** Sets the icon from an image address; the backend downloads it once. */
+  setProjectIconFromUrl(projectId: string, url: string): Effect.Effect<Project, BackendError>
+  clearProjectIcon(projectId: string): Effect.Effect<Project, BackendError>
+  /** Reads and checks an icon without storing it, to show it before its project exists. */
+  previewProjectIcon(input: IconInput): Effect.Effect<ProjectIcon, BackendError>
+  /** Stores an icon `previewProjectIcon` returned; the backend checks its bytes again. */
+  setProjectIconFromPreview(projectId: string, icon: ProjectIcon): Effect.Effect<Project, BackendError>
   readonly listConnections: Effect.Effect<ReadonlyArray<ConnectionProfile>, BackendError>
   saveConnection(
     profile: ConnectionProfileInput,
@@ -139,6 +154,14 @@ const callWith = (invokeFn: Invoke) =>
 export const makeBackend = (invokeFn: Invoke): BackendShape => {
   const call = callWith(invokeFn)
   return {
+      listProjects: call("projects_list", Schema.Array(Project)),
+      saveProject: (project) => call("projects_save", Project, { project }),
+      deleteProject: (id) => Effect.asVoid(call("projects_delete", Null, { id })),
+      setProjectIconFromFile: (projectId, path) => call("project_icon_set_file", Project, { projectId, path }),
+      setProjectIconFromUrl: (projectId, url) => call("project_icon_set_url", Project, { projectId, url }),
+      clearProjectIcon: (projectId) => call("project_icon_clear", Project, { projectId }),
+      previewProjectIcon: (input) => call("project_icon_preview", ProjectIcon, { input }),
+      setProjectIconFromPreview: (projectId, icon) => call("project_icon_set_data", Project, { projectId, icon }),
       listConnections: call("connections_list", Schema.Array(ConnectionProfile)),
       saveConnection: (profile, password) =>
         call("connections_save", ConnectionProfile, { profile, password: passwordChangeToWire(password) }),

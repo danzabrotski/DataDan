@@ -1,5 +1,5 @@
 //! Thin `#[tauri::command]` wrappers over [`AppCore`]. Each takes one argument
-//! named `request` (except `connections_list` and `workspace_load`), returns
+//! named `request` (except `projects_list`, `connections_list` and `workspace_load`), returns
 //! `Result<T, AppError>`, and logs its name, duration and error kind only —
 //! never SQL, values, passwords or connection details.
 
@@ -24,6 +24,46 @@ async fn logged<T>(command: &'static str, run: impl Future<Output = Result<T, Ap
 }
 
 type Core<'a> = State<'a, AppCore>;
+
+#[tauri::command]
+pub async fn projects_list(core: Core<'_>) -> Result<Vec<Project>, AppError> {
+    logged("projects_list", core.projects_list()).await
+}
+
+#[tauri::command]
+pub async fn projects_save(core: Core<'_>, request: SaveProjectRequest) -> Result<Project, AppError> {
+    logged("projects_save", core.projects_save(request)).await
+}
+
+#[tauri::command]
+pub async fn projects_delete(core: Core<'_>, request: DeleteProjectRequest) -> Result<(), AppError> {
+    logged("projects_delete", core.projects_delete(request)).await
+}
+
+#[tauri::command]
+pub async fn project_icon_set_file(core: Core<'_>, request: SetProjectIconFileRequest) -> Result<Project, AppError> {
+    logged("project_icon_set_file", core.project_icon_set_file(request)).await
+}
+
+#[tauri::command]
+pub async fn project_icon_set_url(core: Core<'_>, request: SetProjectIconUrlRequest) -> Result<Project, AppError> {
+    logged("project_icon_set_url", core.project_icon_set_url(request)).await
+}
+
+#[tauri::command]
+pub async fn project_icon_preview(core: Core<'_>, request: PreviewProjectIconRequest) -> Result<ProjectIcon, AppError> {
+    logged("project_icon_preview", core.project_icon_preview(request)).await
+}
+
+#[tauri::command]
+pub async fn project_icon_set_data(core: Core<'_>, request: SetProjectIconDataRequest) -> Result<Project, AppError> {
+    logged("project_icon_set_data", core.project_icon_set_data(request)).await
+}
+
+#[tauri::command]
+pub async fn project_icon_clear(core: Core<'_>, request: ProjectIconRequest) -> Result<Project, AppError> {
+    logged("project_icon_clear", core.project_icon_clear(request)).await
+}
 
 #[tauri::command]
 pub async fn connections_list(core: Core<'_>) -> Result<Vec<ConnectionProfile>, AppError> {

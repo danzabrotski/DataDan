@@ -74,7 +74,13 @@ export const ExplorerModel = Schema.Struct({
 })
 export type ExplorerModel = typeof ExplorerModel.Type
 
-export const ExplorerProps = Schema.Struct({ initialExpanded: Schema.Array(Schema.String) })
+export const ExplorerProps = Schema.Struct({
+  initialExpanded: Schema.Array(Schema.String),
+  /** Only this project's connections are shown. */
+  projectId: Schema.String,
+  /** Its name, for the empty state. */
+  projectName: Schema.String
+})
 
 // ---------------------------------------------------------------------------
 // Commands
@@ -204,9 +210,11 @@ type Queries = Parameters<Parameters<typeof ExplorerDef.view>[0]>[0]["queries"]
 
 const initial = AsyncResult.initial(true)
 
-/** The visible rows, from the Model and the query results. */
-const rowsOf = (model: ExplorerModel, queries: Queries): ReadonlyArray<TreeRow> => {
-  const connections = AsyncResult.isSuccess(queries.connections) ? queries.connections.value : []
+/** The visible rows, from the Model and the query results: the active project's connections only. */
+const rowsOf = (model: ExplorerModel, queries: Queries, projectId: string): ReadonlyArray<TreeRow> => {
+  const connections = AsyncResult.isSuccess(queries.connections)
+    ? queries.connections.value.filter((p) => p.projectId === projectId)
+    : []
   return flatten({
     connections,
     expanded: new Set(model.expanded),
@@ -483,11 +491,11 @@ export const ExplorerNoDeps = ExplorerDef.make({
     },
     FocusedTree: ($) => {
       if ($.model.activeId !== null) return $.model
-      const first = rowsOf($.model, $.queries).find((r) => r.ref !== null)
+      const first = rowsOf($.model, $.queries, $.props.projectId).find((r) => r.ref !== null)
       return first === undefined ? $.model : $.evolve({ activeId: first.id })
     },
     PressedTreeKey: ($, { key, mod, shift }) => {
-      const rows = rowsOf($.model, $.queries).filter((r) => r.ref !== null)
+      const rows = rowsOf($.model, $.queries, $.props.projectId).filter((r) => r.ref !== null)
       const index = rows.findIndex((r) => r.id === $.model.activeId)
       const current = rows[index]
       const moveTo = (row: TreeRow | undefined) =>
@@ -637,7 +645,7 @@ export const ExplorerNoDeps = ExplorerDef.make({
     FailedDuplicateConnection: ($, { message }) => $.evolve({ error: `Couldn't duplicate the connection: ${message}` })
   },
   view: (h, model) => {
-    const rows = rowsOf(model, h.queries)
+    const rows = rowsOf(model, h.queries, h.props.projectId)
     const contextRef = model.contextId === null ? null : parseNodeId(model.contextId)
     const menu = menuFor(contextRef)
     const treeId = h.id("tree")
@@ -686,10 +694,10 @@ export const ExplorerNoDeps = ExplorerDef.make({
             compact: true
           }),
         onSuccess: ({ value: connections }) =>
-          connections.length === 0
+          !connections.some((p) => p.projectId === h.props.projectId)
             ? EmptyState(h, {
               icon: "connection",
-              title: "No connections yet",
+              title: `No connections in ${h.props.projectName}`,
               detail: "Add a PostgreSQL connection to start browsing.",
               actions: [Button(h, { variant: "primary" }).on("click", ExplorerMessage.ClickedNewConnection()).children("New connection")]
             })

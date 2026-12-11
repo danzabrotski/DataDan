@@ -27,6 +27,8 @@ import {
   toInput
 } from "../../domain/Connection.ts"
 import { ErrorKind } from "../../domain/Errors.ts"
+import { AsyncResult } from "effect/reactivity"
+import { ListProjects } from "../../queries/Projects.ts"
 import { dialectFor } from "../../drivers/dialects.ts"
 import { ConnectionsTag, OpenSession } from "../../queries/Connections.ts"
 import { Backend } from "../../services/Backend.ts"
@@ -36,6 +38,7 @@ const TextField = Schema.Literals(["name", "host", "port", "database", "user", "
 type TextField = typeof TextField.Type
 
 const Form = Schema.Struct({
+  projectId: Schema.String,
   name: Schema.String,
   color: ColorTagSchema,
   host: Schema.String,
@@ -65,6 +68,7 @@ export const ConnectionEditorMessage = UiSchema.TaggedEnum({
   UpdatedField: { field: TextField, value: Schema.String },
   PickedColor: { color: ColorTagSchema },
   PickedSslMode: { mode: SslModeSchema },
+  PickedProject: { projectId: Schema.String },
   ToggledReadOnly: { checked: Schema.Boolean },
   UpdatedPassword: { value: Schema.Redacted(Schema.String) },
   ClickedClearPassword: {},
@@ -88,7 +92,9 @@ export const ConnectionEditorEvents = UiSchema.TaggedEnum({
 export const ConnectionEditorProps = Schema.Struct({
   open: Schema.Boolean,
   /** The profile to edit; null creates a new one. Read once: re-key the editor for another. */
-  initialProfile: Schema.NullOr(ConnectionProfile)
+  initialProfile: Schema.NullOr(ConnectionProfile),
+  /** The project a new connection starts in (the active one). Read once. */
+  initialProjectId: Schema.String
 })
 
 const ConnectionEditorModel = Schema.Struct({
@@ -108,9 +114,10 @@ type ConnectionEditorModel = typeof ConnectionEditorModel.Type
 // Form ↔ profile
 // ---------------------------------------------------------------------------
 
-const formOf = (profile: ConnectionProfile | null): Form => {
-  const p = profile === null ? defaultProfile("") : toInput(profile)
+const formOf = (profile: ConnectionProfile | null, projectId: string): Form => {
+  const p = profile === null ? defaultProfile("", projectId) : toInput(profile)
   return {
+    projectId: p.projectId,
     name: p.name,
     color: p.color,
     host: p.host,
@@ -144,6 +151,7 @@ export const validate = (form: Form): Errors => {
 
 const profileInput = (id: string, form: Form): ConnectionProfileInput => ({
   id,
+  projectId: form.projectId,
   engine: "postgres",
   name: form.name.trim() === "" ? `${form.host.trim()}/${form.database.trim()}` : form.name.trim(),
   color: form.color,
@@ -232,7 +240,8 @@ const ConnectionEditorDef = Html.component({
   props: ConnectionEditorProps,
   model: ConnectionEditorModel,
   message: ConnectionEditorMessage,
-  events: ConnectionEditorEvents
+  events: ConnectionEditorEvents,
+  queries: { projects: { query: ListProjects, args: () => ({}) } }
 })
 
 const sslLabels: Record<SslMode, string> = {
@@ -293,6 +302,20 @@ const Field = ConnectionEditorDef.fragment((h, options: {
   )
 })
 
+/** The project the connection belongs to; saving with another one moves it (and its open tabs). */
+const ProjectField = ConnectionEditorDef.fragment((h, model: ConnectionEditorModel) => {
+  const projects = AsyncResult.isSuccess(h.queries.projects) ? h.queries.projects.value : []
+  if (projects.length === 0) return null
+  return h.div.class("flex flex-col gap-1").children(
+    h.label.class("text-xs font-medium text-fg-muted").attr("for", h.id("project")).children("Project"),
+    h.select.class(inputClass, "pr-6").attr("id", h.id("project"))
+      .on("change", ({ value }) => ConnectionEditorMessage.PickedProject({ projectId: value }))
+      .children(projects.map((project) =>
+        h.option.key(project.id).attr("value", project.id).selected(model.form.projectId === project.id).children(project.name)
+      ))
+  )
+})
+
 const TestPanel = ConnectionEditorDef.fragment((h, model: ConnectionEditorModel) => {
   if (h.isRunning(TestConnection)) {
     return h.div.class("flex items-center gap-2 rounded-md bg-bg-subtle px-3 py-2 text-xs text-fg-muted").attr("role", "status").children(
@@ -319,7 +342,7 @@ const TestPanel = ConnectionEditorDef.fragment((h, model: ConnectionEditorModel)
 
 export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
   init: ({ props }) => ({
-    form: formOf(props.initialProfile),
+    form: formOf(props.initialProfile, props.initialProjectId),
     password: Redacted.make(""),
     passwordTouched: false,
     clearPassword: false,
@@ -334,6 +357,7 @@ export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
       $.evolve({ form: { ...$.model.form, [field]: value }, test: null, saveError: null }),
     PickedColor: ($, { color }) => $.evolve({ form: { ...$.model.form, color } }),
     PickedSslMode: ($, { mode }) => $.evolve({ form: { ...$.model.form, sslMode: mode }, test: null }),
+    PickedProject: ($, { projectId }) => $.evolve({ form: { ...$.model.form, projectId }, saveError: null }),
     ToggledReadOnly: ($, { checked }) => $.evolve({ form: { ...$.model.form, readOnly: checked } }),
     UpdatedPassword: ($, { value }) => $.evolve({ password: value, passwordTouched: true, clearPassword: false, test: null }),
     ClickedClearPassword: ($) =>
@@ -465,6 +489,7 @@ export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
                         )
                       )
                     ),
+                    ProjectField(h, model),
                     h.div.class("grid grid-cols-[1fr_96px] gap-3").children(
                       Field(h, { field: "host", label: "Host", value: model.form.host, error: errors.host, placeholder: "localhost" }),
                       Field(h, { field: "port", label: "Port", value: model.form.port, error: errors.port, mono: true })
@@ -562,5 +587,5 @@ export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
 })
 
 export const ConnectionEditor = ConnectionEditorNoDeps.pipe(
-  Component.provide(Layer.mergeAll(TestConnection.layer, SaveConnection.layer, PickCaCert.layer))
+  Component.provide(Layer.mergeAll(TestConnection.layer, SaveConnection.layer, PickCaCert.layer, ListProjects.layer))
 )

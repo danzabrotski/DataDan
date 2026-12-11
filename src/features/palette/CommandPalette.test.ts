@@ -2,7 +2,8 @@ import { Story } from "effect/ui/testing"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import type { SessionInfo } from "../../domain/Connection.ts"
-import { demoProfiles } from "../../services/demoData.ts"
+import { DEFAULT_PROJECT_ID } from "../../domain/Project.ts"
+import { DEMO_PROJECT_ID, demoProfiles, demoProjects } from "../../services/demoData.ts"
 import { CommandPaletteEvents, CommandPaletteMessage, CommandPaletteNoDeps, score } from "./CommandPalette.ts"
 
 const session: SessionInfo = { sessionId: "s1", connectionId: "demo-local", database: "sample", serverVersion: "16", user: "u", readOnly: false }
@@ -14,7 +15,7 @@ const catalog = {
   ]
 }
 const tab = { _tag: "Console" as const, id: "console:1", connectionId: "demo-local", database: "sample", title: "Console 1", sql: "" }
-const props = { open: true, tabs: [tab], expanded: [], activeTabId: null }
+const props = { open: true, activeProjectId: DEFAULT_PROJECT_ID, tabs: [tab], expanded: [], activeTabId: null }
 
 describe("score", () => {
   it("ranks a prefix over a substring over a subsequence, and rejects non-matches", () => {
@@ -29,6 +30,7 @@ describe("CommandPalette story", () => {
   const start = () =>
     Effect.map(Story.make(CommandPaletteNoDeps, props), (s) =>
       s.loaded("connections", demoProfiles)
+        .loaded("projects", demoProjects)
         .loaded("sessions", { connectionId: "demo-local", database: "sample" }, session)
         .loaded("catalogs", { sessionId: "s1", revision: 0 }, catalog))
 
@@ -53,5 +55,21 @@ describe("CommandPalette story", () => {
         .send(CommandPaletteMessage.UpdatedQuery({ value: "theme: dark" }))
         .send(CommandPaletteMessage.PressedKey({ key: "Enter", shift: false }))
         .emitted(CommandPaletteEvents.Picked({ action: { _tag: "SetTheme", theme: "dark" } }))
+    }))
+
+  it.effect("switches project, and offers only the active project's connections", () =>
+    Effect.gen(function*() {
+      const s = yield* start()
+      s.send(CommandPaletteMessage.UpdatedQuery({ value: "switch to project" }))
+        .send(CommandPaletteMessage.PressedKey({ key: "Enter", shift: false }))
+        .emitted(CommandPaletteEvents.Picked({ action: { _tag: "SwitchProject", projectId: DEMO_PROJECT_ID } }))
+      // "Analytics replica" is in the demo project, not the active Default project: Enter
+      // finds nothing to pick (an emitted event left unacknowledged would fail the next step).
+      s.send(CommandPaletteMessage.UpdatedQuery({ value: "edit analytics replica" }))
+        .send(CommandPaletteMessage.PressedKey({ key: "Enter", shift: false }))
+        .send(CommandPaletteMessage.UpdatedQuery({ value: "" }))
+      s.send(CommandPaletteMessage.UpdatedQuery({ value: "edit local dev" }))
+        .send(CommandPaletteMessage.PressedKey({ key: "Enter", shift: false }))
+        .emitted(CommandPaletteEvents.Picked({ action: { _tag: "EditConnection", connectionId: "demo-local" } }))
     }))
 })

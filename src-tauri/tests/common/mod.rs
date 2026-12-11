@@ -91,6 +91,7 @@ pub fn ctx(port: u16) -> Ctx {
 pub fn profile(id: &str, port: u16, mode: SslMode) -> ConnectionProfileInput {
     ConnectionProfileInput {
         id: id.into(),
+        project_id: DEFAULT_PROJECT_ID.into(),
         engine: Engine::Postgres,
         name: format!("Test {id}"),
         color: ColorTag::Teal,

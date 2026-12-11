@@ -1,5 +1,5 @@
 //! Wire types: serde mirrors of the Effect Schemas in `src/domain/*.ts`
-//! (`Connection.ts`, `Catalog.ts`, `Result.ts`) plus the request objects of
+//! (`Project.ts`, `Connection.ts`, `Catalog.ts`, `Result.ts`) plus the request objects of
 //! every command. Field names are camelCase, tagged unions use `_tag`, and
 //! nullable fields serialise as `null` (never omitted).
 
@@ -7,6 +7,70 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::secrets::Secret;
+
+// ---------------------------------------------------------------------------
+// Project.ts
+// ---------------------------------------------------------------------------
+
+/// The project every connection without one belongs to; created on first launch.
+pub const DEFAULT_PROJECT_ID: &str = "default";
+pub const DEFAULT_PROJECT_NAME: &str = "Default project";
+/// The longest project name, in characters.
+pub const PROJECT_NAME_MAX: usize = 64;
+
+/// Where a project icon came from: `{"_tag":"File","fileName":…} | {"_tag":"Url","url":…}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "_tag", rename_all_fields = "camelCase")]
+pub enum ProjectIconSource {
+    File { file_name: String },
+    Url { url: String },
+}
+
+/// A project icon as the UI receives it: the stored image as a `data:` URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectIcon {
+    pub data_url: String,
+    pub source: ProjectIconSource,
+}
+
+/// A named group of connections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<ProjectIcon>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// What the UI sends to create or rename a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInput {
+    pub id: String,
+    pub name: String,
+}
+
+impl ProjectInput {
+    /// The trimmed name, checked for length; uniqueness is the store's check.
+    pub fn validated_name(&self) -> Result<String, AppError> {
+        if self.id.trim().is_empty() {
+            return Err(AppError::invalid_input("The project has no id."));
+        }
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err(AppError::invalid_input("Enter a project name."));
+        }
+        if name.chars().count() > PROJECT_NAME_MAX {
+            return Err(AppError::invalid_input(format!(
+                "The project name is too long; use at most {PROJECT_NAME_MAX} characters."
+            )));
+        }
+        Ok(name.to_owned())
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Connection.ts
@@ -61,6 +125,11 @@ pub enum Transport {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionProfileInput {
     pub id: String,
+    /// The project the connection belongs to. Required by the commands; the
+    /// default (an empty string) only lets version 1 files on disk decode
+    /// until the startup migration assigns one.
+    #[serde(default)]
+    pub project_id: String,
     pub engine: Engine,
     pub name: String,
     pub color: ColorTag,
@@ -486,6 +555,61 @@ pub enum TransactionAction {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SaveProjectRequest {
+    pub project: ProjectInput,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteProjectRequest {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProjectIconFileRequest {
+    pub project_id: String,
+    /// An absolute path, chosen in the native file dialog.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProjectIconUrlRequest {
+    pub project_id: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectIconRequest {
+    pub project_id: String,
+}
+
+/// Where to read an icon from: `{"_tag":"File","path":…} | {"_tag":"Url","url":…}`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "_tag")]
+pub enum IconInput {
+    File { path: String },
+    Url { url: String },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewProjectIconRequest {
+    pub input: IconInput,
+}
+
+/// Stores an icon `project_icon_preview` returned (its bytes are checked again).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProjectIconDataRequest {
+    pub project_id: String,
+    pub icon: ProjectIcon,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SaveConnectionRequest {
     pub profile: ConnectionProfileInput,
     pub password: PasswordChange,
@@ -637,6 +761,7 @@ mod tests {
     fn input_json() -> serde_json::Value {
         json!({
             "id": "c1",
+            "projectId": "default",
             "engine": "postgres",
             "name": "Local",
             "color": "teal",
@@ -666,6 +791,57 @@ mod tests {
         expected["createdAt"] = json!("2026-01-01T00:00:00.000Z");
         expected["updatedAt"] = json!("2026-01-01T00:00:00.000Z");
         assert_eq!(serde_json::to_value(&profile).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_profile_without_a_project_decodes_with_an_empty_one() {
+        let mut value = input_json();
+        value.as_object_mut().unwrap().remove("projectId");
+        let input: ConnectionProfileInput = serde_json::from_value(value).unwrap();
+        assert_eq!(input.project_id, "");
+    }
+
+    #[test]
+    fn project_wire_shape() {
+        let project = Project {
+            id: "p".into(),
+            name: "Shop".into(),
+            icon: Some(ProjectIcon {
+                data_url: "data:image/png;base64,AA==".into(),
+                source: ProjectIconSource::File { file_name: "shop.png".into() },
+            }),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            updated_at: "2026-01-01T00:00:00.000Z".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&project).unwrap(),
+            json!({
+                "id": "p",
+                "name": "Shop",
+                "icon": {
+                    "dataUrl": "data:image/png;base64,AA==",
+                    "source": { "_tag": "File", "fileName": "shop.png" }
+                },
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z"
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ProjectIconSource::Url { url: "https://x.test/a.png".into() }).unwrap(),
+            json!({ "_tag": "Url", "url": "https://x.test/a.png" })
+        );
+        let none = Project { icon: None, ..project };
+        assert_eq!(serde_json::to_value(&none).unwrap()["icon"], json!(null));
+    }
+
+    #[test]
+    fn project_names_are_trimmed_and_bounded() {
+        let input = |name: &str| ProjectInput { id: "p".into(), name: name.into() };
+        assert_eq!(input("  Shop ").validated_name().unwrap(), "Shop");
+        assert!(input("   ").validated_name().is_err());
+        assert!(input(&"é".repeat(64)).validated_name().is_ok());
+        assert!(input(&"é".repeat(65)).validated_name().is_err());
+        assert!(ProjectInput { id: " ".into(), name: "x".into() }.validated_name().is_err());
     }
 
     #[test]

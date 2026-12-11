@@ -28,6 +28,23 @@ keychain.
 
 ## Features
 
+### Projects
+
+- Group connections into projects. A switcher at the top of the sidebar shows
+  the active project's icon and name; the Explorer and ⌘K list only its
+  connections, and each project keeps its own open tabs, so switching back
+  brings them all back, console drafts included. Open sessions stay connected
+  while you're in another project.
+- Give a project an icon from an image file (PNG, JPEG, GIF, WebP, ICO or SVG,
+  up to 2 MB) or from an address. A website's address uses the site's own
+  icon. DataDan keeps a copy, so the icon works offline and nothing is fetched
+  again at launch.
+- Move a connection to another project from its editor; its open tabs move
+  with it. Deleting a project deletes its connections and their saved
+  passwords, after a confirmation that says how many there are.
+- Connections from 0.1 are in a project named **Default project**, created on
+  the first launch of 0.2. A new install starts with it too.
+
 ### Connections
 
 - Create, edit, duplicate, delete and test connections.
@@ -101,7 +118,8 @@ transaction rolls back. Read-only connections can't write.
 
 ### Workspace
 
-Tabs, sidebar width, theme and expanded tree nodes are restored on relaunch.
+Each project's tabs and expanded tree nodes, the active project, the sidebar
+width and the theme are restored on relaunch.
 Light and dark themes follow the system, and ⌘K opens a command palette with
 every object, tab and action.
 
@@ -209,14 +227,16 @@ src/                       Effect UI frontend (TypeScript)
   services/                Backend (IPC, Schema-decoded, typed BackendError) + in-memory double; Platform
   queries/                 Query.Service definitions (sessions, catalog, rows, counts, history)
   components/              design system: tokens are in styles.css; Icon (Solar), buttons, states
-  features/                explorer, connections, grid, structure, console, palette
-  shell/                   tab bar, status bar, pure workspace operations
+  features/                projects (switcher, editor), explorer, connections, grid, structure, console, palette
+  shell/                   tab bar, status bar, pure workspace operations (tabs per project)
 src-tauri/src/             Rust backend
   app.rs                   AppCore: every command's logic, independent of Tauri
   commands.rs              thin #[tauri::command] wrappers
   driver/mod.rs            Driver + Session traits (the engine boundary)
   driver/postgres/         tokio-postgres driver: TLS modes, pools, catalog, DDL, cursors, cancel, notices
   secrets.rs               OS keychain (keyring) behind a SecretStore trait
+  projects.rs              projects + the startup migration into Default project
+  icons.rs, favicon.rs     project icons: sniff, decode, fit to 128 px, bounded URL fetch, a site's own icon, storage
   profiles.rs, history.rs, workspace.rs, export.rs
 dev/                       docker-compose PostgreSQL with SSL, sample data, db.sh
 ```
@@ -251,10 +271,14 @@ profiles.
 - Passwords are stored only in the OS secure store (macOS Keychain, Windows
   Credential Manager or the Linux Secret Service), under the service
   `com.danzabrotski.datadan` and the account `connection:<id>`.
-- The app data folder holds `connections.json` with profile metadata only,
-  `workspace.json` with tabs and layout, and the query history in
-  `history/<id>.jsonl`. The history redacts `PASSWORD '…'` literals and
-  connection strings. None of these files holds a secret.
+- The app data folder holds `projects.json` with the projects,
+  `project-icons/` with a copy of each project's icon (PNG or SVG),
+  `connections.json` with profile metadata only, `workspace.json` with each
+  project's tabs and the layout, and the query history in
+  `history/<id>.jsonl`. The first launch of 0.2 keeps the 0.1
+  `connections.json` as `connections.v1.json.bak`. The history redacts
+  `PASSWORD '…'` literals and connection strings. None of these files holds a
+  secret.
 - The webview never receives a stored password. Saving sends a
   `PasswordChange` (`Keep`, `Set` or `Clear`), and connecting sends only the
   connection id, so Rust reads the keychain itself. In the UI the password is a
@@ -264,7 +288,7 @@ profiles.
   connection string or password. Logs record only command names, durations and
   error kinds.
 - Deleting a connection deletes its keychain item, its history and its open
-  sessions.
+  sessions. Deleting a project does so for each of its connections.
 
 You can check this on macOS. Save a connection, then run these two commands.
 

@@ -36,6 +36,8 @@ export type Transport = typeof Transport.Type
 /** What the editor sends when saving or testing a profile. */
 export const ConnectionProfileInput = Schema.Struct({
   id: Schema.String,
+  /** The project the connection belongs to; it must exist. */
+  projectId: Schema.String,
   engine: Engine,
   name: Schema.String,
   color: ColorTag,
@@ -104,8 +106,9 @@ export const SessionInfo = Schema.Struct({
 })
 export type SessionInfo = typeof SessionInfo.Type
 
-export const defaultProfile = (id: string): ConnectionProfileInput => ({
+export const defaultProfile = (id: string, projectId: string): ConnectionProfileInput => ({
   id,
+  projectId,
   engine: "postgres",
   name: "",
   color: "blue",
@@ -121,6 +124,7 @@ export const defaultProfile = (id: string): ConnectionProfileInput => ({
 
 export const toInput = (profile: ConnectionProfile): ConnectionProfileInput => ({
   id: profile.id,
+  projectId: profile.projectId,
   engine: profile.engine,
   name: profile.name,
   color: profile.color,

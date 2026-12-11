@@ -63,6 +63,11 @@ import sortDesc from "~icons/solar/sort-from-top-to-bottom-linear"
 import keyboard from "~icons/solar/keyboard-linear"
 import bolt from "~icons/solar/bolt-linear"
 import maximize from "~icons/solar/maximize-square-linear"
+import checkMark from "~icons/solar/check-linear"
+import folder2 from "~icons/solar/folder-2-linear"
+import gallery from "~icons/solar/gallery-linear"
+import globe from "~icons/solar/global-linear"
+import upload from "~icons/solar/upload-minimalistic-linear"
 import instagram from "~icons/simple-icons/instagram"
 import x from "~icons/simple-icons/x"
 import youtube from "~icons/simple-icons/youtube"
@@ -127,7 +132,12 @@ export const icons = {
   sortDesc,
   keyboard,
   explain: bolt,
-  expand: maximize
+  expand: maximize,
+  checkMark,
+  project: folder2,
+  image: gallery,
+  url: globe,
+  upload
 } as const
 
 export type IconName = keyof typeof icons

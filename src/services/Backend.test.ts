@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Fiber, Redacted } from "effect"
 import { defaultProfile } from "../domain/Connection.ts"
+import { DEFAULT_PROJECT_ID } from "../domain/Project.ts"
 import { makeBackend } from "./Backend.ts"
 import { makeMemoryBackend } from "./BackendMemory.ts"
 
@@ -25,7 +26,7 @@ const fakeInvoke = (answers: Record<string, (args: Record<string, unknown> | und
   return { invoke, calls }
 }
 
-const profile = { ...defaultProfile("c1"), name: "Local" }
+const profile = { ...defaultProfile("c1", DEFAULT_PROJECT_ID), name: "Local" }
 
 describe("Backend over Tauri IPC", () => {
   it.effect("wraps arguments in `request` and unwraps the password only on the wire", () =>

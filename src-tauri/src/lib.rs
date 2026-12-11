@@ -6,7 +6,7 @@
 //!   [`driver::postgres`] is the only engine today.
 //! - [`model`] mirrors the IPC Schemas in `src/domain/*.ts`; [`error::AppError`] is every
 //!   command's error.
-//! - [`secrets`] (OS keychain), [`profiles`], [`history`], [`workspace`] and [`export`]
+//! - [`secrets`] (OS keychain), [`projects`] (with [`icons`]), [`profiles`], [`history`], [`workspace`] and [`export`]
 //!   are the local stores and helpers.
 
 pub mod app;
@@ -14,10 +14,13 @@ mod commands;
 pub mod driver;
 pub mod error;
 pub mod export;
+pub mod favicon;
 mod fsutil;
 pub mod history;
+pub mod icons;
 pub mod model;
 pub mod profiles;
+pub mod projects;
 pub mod secrets;
 pub mod workspace;
 
@@ -105,6 +108,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::projects_list,
+            commands::projects_save,
+            commands::projects_delete,
+            commands::project_icon_set_file,
+            commands::project_icon_set_url,
+            commands::project_icon_clear,
+            commands::project_icon_preview,
+            commands::project_icon_set_data,
             commands::connections_list,
             commands::connections_save,
             commands::connections_duplicate,

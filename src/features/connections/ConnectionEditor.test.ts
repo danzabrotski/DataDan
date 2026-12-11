@@ -3,6 +3,8 @@ import { Locator, Story } from "effect/ui/testing"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
 import { defaultProfile } from "../../domain/Connection.ts"
+import { DEFAULT_PROJECT_ID } from "../../domain/Project.ts"
+import { DEMO_PROJECT_ID, demoProjects } from "../../services/demoData.ts"
 import { Backend } from "../../services/Backend.ts"
 import { makeMemoryBackend } from "../../services/BackendMemory.ts"
 import {
@@ -15,7 +17,7 @@ import {
 } from "./ConnectionEditor.ts"
 
 const saved = {
-  ...defaultProfile("c1"),
+  ...defaultProfile("c1", DEFAULT_PROJECT_ID),
   name: "Prod",
   host: "db.example.com",
   hasPassword: true,
@@ -26,7 +28,8 @@ const saved = {
 describe("ConnectionEditor story", () => {
   it.effect("fills the form from a pasted URL, password included", () =>
     Effect.gen(function*() {
-      const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: null })
+      const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: null, initialProjectId: DEFAULT_PROJECT_ID })
+      s.loaded("projects", demoProjects)
       s.send(ConnectionEditorMessage.UpdatedUrl({ value: "postgres://app:pa55@db.internal:6543/shop?sslmode=require" }))
       assert.deepStrictEqual(
         { host: s.model.form.host, port: s.model.form.port, database: s.model.form.database, user: s.model.form.user, ssl: s.model.form.sslMode },
@@ -38,7 +41,8 @@ describe("ConnectionEditor story", () => {
 
   it.effect("doesn't save an invalid form, and saves a valid one with the password redacted", () =>
     Effect.gen(function*() {
-      const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: null })
+      const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: null, initialProjectId: DEFAULT_PROJECT_ID })
+      s.loaded("projects", demoProjects)
       s.send(ConnectionEditorMessage.UpdatedField({ field: "host", value: "" }))
         .send(ConnectionEditorMessage.Submitted())
       assert.isTrue(s.model.submitted)
@@ -55,9 +59,37 @@ describe("ConnectionEditor story", () => {
         .emitted(ConnectionEditorEvents.Saved({ profile: saved }))
     }))
 
+  it.effect("a new connection starts in the given project; picking another moves it there", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: null, initialProjectId: DEMO_PROJECT_ID })
+      s.loaded("projects", demoProjects)
+      s.send(ConnectionEditorMessage.Submitted()).expectExact(SaveConnection)
+      assert.strictEqual((s.pending[0]!.command.args as { profile: { projectId: string } }).profile.projectId, DEMO_PROJECT_ID)
+      s.resolve(SaveConnection, ConnectionEditorMessage.FailedSaveConnection({ kind: "internal", message: "x", detail: null, hint: null }))
+      s.send(ConnectionEditorMessage.PickedProject({ projectId: DEFAULT_PROJECT_ID }))
+        .send(ConnectionEditorMessage.Submitted())
+        .expectExact(SaveConnection)
+      assert.strictEqual((s.pending[0]!.command.args as { profile: { projectId: string } }).profile.projectId, DEFAULT_PROJECT_ID)
+      s.resolve(SaveConnection, ConnectionEditorMessage.FailedSaveConnection({ kind: "internal", message: "x", detail: null, hint: null }))
+    }))
+
+  it.effect("editing keeps the connection's own project, and offers every project", () =>
+    Effect.gen(function*() {
+      const props = { open: true, initialProfile: { ...saved, projectId: DEMO_PROJECT_ID }, initialProjectId: DEFAULT_PROJECT_ID }
+      const story = yield* Story.make(ConnectionEditorNoDeps, props)
+      story.loaded("projects", demoProjects)
+      assert.strictEqual(story.model.form.projectId, DEMO_PROJECT_ID)
+      const s = yield* HtmlScene.make(ConnectionEditorNoDeps, props)
+      s.loaded("projects", demoProjects)
+        .expect(HtmlLocator.label("Project")).toExist()
+        .expect(HtmlLocator.role("option", { name: "Acme Analytics" })).toExist()
+        .expect(HtmlLocator.role("option", { name: "Default project" })).toExist()
+    }))
+
   it.effect("keeps the saved password unless the user types or removes one", () =>
     Effect.gen(function*() {
-      const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: saved })
+      const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: saved, initialProjectId: DEFAULT_PROJECT_ID })
+      s.loaded("projects", demoProjects)
       s.send(ConnectionEditorMessage.ClickedTest()).expectExact(TestConnection)
       const keep = s.pending[0]!.command.args as { password: { _tag: string } }
       assert.strictEqual(keep.password._tag, "Keep")
@@ -72,6 +104,7 @@ describe("ConnectionEditor story", () => {
 
   it("validates ports, timeouts and verify-ca's certificate", () => {
     const form = {
+      projectId: DEFAULT_PROJECT_ID,
       name: "",
       color: "blue" as const,
       host: "h",
@@ -90,7 +123,8 @@ describe("ConnectionEditor story", () => {
 describe("ConnectionEditor scene", () => {
   it.effect("shows field errors after a submit and the test result", () =>
     Effect.gen(function*() {
-      const s = yield* HtmlScene.make(ConnectionEditorNoDeps, { open: true, initialProfile: null })
+      const s = yield* HtmlScene.make(ConnectionEditorNoDeps, { open: true, initialProfile: null, initialProjectId: DEFAULT_PROJECT_ID })
+      s.loaded("projects", demoProjects)
       s.type(HtmlLocator.label("Host"), "")
         .click(HtmlLocator.role("button", { name: "Add connection" }))
         .expect(Locator.text("Enter a host name or address.")).toExist()
@@ -104,7 +138,7 @@ describe("ConnectionEditor scene", () => {
 })
 
 describe("connection commands", () => {
-  const profile = { ...defaultProfile("c9"), name: "Scratch" }
+  const profile = { ...defaultProfile("c9", DEFAULT_PROJECT_ID), name: "Scratch" }
 
   it.effect("SaveConnection stores the password in the keychain double, not in the profile", () =>
     Effect.gen(function*() {

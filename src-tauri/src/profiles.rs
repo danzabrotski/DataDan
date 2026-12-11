@@ -1,6 +1,9 @@
 //! Connection profiles in `<app_data_dir>/connections.json`: metadata only.
 //! A password is never part of a profile; `hasPassword` is computed from the
 //! secret store when profiles are returned.
+//!
+//! File version 2 gives every profile a `projectId`. Version 1 files (0.1.x)
+//! are still read; [`crate::projects::migrate`] upgrades them at startup.
 
 use std::fs;
 use std::io::ErrorKind as IoErrorKind;
@@ -13,7 +16,10 @@ use crate::error::AppError;
 use crate::fsutil::{atomic_write, io_error};
 use crate::model::ConnectionProfileInput;
 
-const FILE_VERSION: u32 = 1;
+const FILE_VERSION: u32 = 2;
+
+/// Where [`crate::projects::migrate`] keeps a version 1 file, once.
+pub const V1_BACKUP_FILE: &str = "connections.v1.json.bak";
 
 /// A profile as stored on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +35,13 @@ pub struct StoredProfile {
 struct ProfilesFile {
     version: u32,
     profiles: Vec<StoredProfile>,
+}
+
+/// The file as read, before any migration.
+pub struct ProfilesOnDisk {
+    /// The file's version; a missing file reads as the current one.
+    pub version: u32,
+    pub profiles: Vec<StoredProfile>,
 }
 
 pub struct ProfileStore {
@@ -50,10 +63,12 @@ impl ProfileStore {
         &self.path
     }
 
-    fn read(&self) -> Result<Vec<StoredProfile>, AppError> {
+    fn read_unlocked(&self) -> Result<ProfilesOnDisk, AppError> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == IoErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == IoErrorKind::NotFound => {
+                return Ok(ProfilesOnDisk { version: FILE_VERSION, profiles: Vec::new() });
+            }
             Err(e) => return Err(io_error("read", &self.path, &e)),
         };
         let file: ProfilesFile = serde_json::from_slice(&bytes).map_err(|e| {
@@ -64,7 +79,49 @@ impl ProfileStore {
             .with_detail(e.to_string())
             .with_hint("Fix or move the file aside; DataDan creates a new one on the next save.")
         })?;
-        Ok(file.profiles)
+        if file.version > FILE_VERSION {
+            return Err(AppError::storage(format!(
+                "The connections file {} was written by a newer version of DataDan.",
+                self.path.display()
+            ))
+            .with_hint("Update DataDan to open it."));
+        }
+        Ok(ProfilesOnDisk { version: file.version, profiles: file.profiles })
+    }
+
+    fn read(&self) -> Result<Vec<StoredProfile>, AppError> {
+        Ok(self.read_unlocked()?.profiles)
+    }
+
+    /// The file with its version, for the startup migration.
+    pub(crate) fn read_file(&self) -> Result<ProfilesOnDisk, AppError> {
+        let _guard = self.lock.lock().unwrap();
+        self.read_unlocked()
+    }
+
+    /// Writes the profiles as the current version (the startup migration).
+    pub(crate) fn write_file(&self, profiles: Vec<StoredProfile>) -> Result<(), AppError> {
+        let _guard = self.lock.lock().unwrap();
+        self.write(profiles)
+    }
+
+    /// Copies the file to [`V1_BACKUP_FILE`] unless that exists already.
+    pub(crate) fn backup_v1(&self) -> Result<(), AppError> {
+        let _guard = self.lock.lock().unwrap();
+        let backup = self.path.with_file_name(V1_BACKUP_FILE);
+        if backup.exists() {
+            return Ok(());
+        }
+        match fs::read(&self.path) {
+            Ok(bytes) => atomic_write(&backup, &bytes),
+            Err(e) if e.kind() == IoErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_error("read", &self.path, &e)),
+        }
+    }
+
+    /// Profiles of one project.
+    pub fn in_project(&self, project_id: &str) -> Result<Vec<StoredProfile>, AppError> {
+        Ok(self.list()?.into_iter().filter(|p| p.profile.project_id == project_id).collect())
     }
 
     fn write(&self, profiles: Vec<StoredProfile>) -> Result<(), AppError> {
@@ -137,13 +194,14 @@ impl ProfileStore {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::*;
 
-    fn input(id: &str) -> ConnectionProfileInput {
+    pub(crate) fn input(id: &str) -> ConnectionProfileInput {
         ConnectionProfileInput {
             id: id.into(),
+            project_id: DEFAULT_PROJECT_ID.into(),
             engine: Engine::Postgres,
             name: "Local".into(),
             color: ColorTag::Blue,
@@ -182,6 +240,29 @@ mod tests {
         assert!(store.remove("a").unwrap());
         assert!(!store.remove("a").unwrap());
         assert!(store.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn writes_version_2_and_reads_version_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(dir.path());
+        store.upsert(input("a")).unwrap();
+        let on_disk: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        assert_eq!(on_disk["version"], 2);
+        assert_eq!(on_disk["profiles"][0]["projectId"], DEFAULT_PROJECT_ID);
+
+        let mut v1 = on_disk.clone();
+        v1["version"] = 1.into();
+        v1["profiles"][0].as_object_mut().unwrap().remove("projectId");
+        fs::write(store.path(), serde_json::to_vec(&v1).unwrap()).unwrap();
+        let file = store.read_file().unwrap();
+        assert_eq!(file.version, 1);
+        assert_eq!(file.profiles[0].profile.project_id, "");
+
+        v1["version"] = 3.into();
+        fs::write(store.path(), serde_json::to_vec(&v1).unwrap()).unwrap();
+        assert_eq!(store.list().unwrap_err().kind, crate::error::ErrorKind::Storage);
     }
 
     #[test]

@@ -4,13 +4,37 @@ import { Locator, Story } from "effect/ui/testing"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { AppMessage, AppNoDeps, CloseConsoleConnection, LoadWorkspace, SaveWorkspace } from "./App.ts"
-import { demoProfiles } from "./services/demoData.ts"
+import { DEFAULT_PROJECT_ID } from "./domain/Project.ts"
+import type { WorkspaceState } from "./domain/Workspace.ts"
+import { DEMO_PROJECT_ID, demoProfiles, demoProjects } from "./services/demoData.ts"
 
 const target = { connectionId: "demo-local", database: "sample", schema: "public", name: "users", kind: "table" as const, signature: null }
 
+const consoleTab = (n: number, sql: string, connectionId = "demo-local") => ({
+  _tag: "Console" as const,
+  id: `console:${n}`,
+  connectionId,
+  database: "sample",
+  title: `Console ${n}`,
+  sql
+})
+
+/** Two projects with a console each: Default (active) and the demo project. */
+const twoProjects: WorkspaceState = {
+  version: 2,
+  activeProjectId: DEFAULT_PROJECT_ID,
+  sidebarWidth: 272,
+  sidebarVisible: true,
+  theme: "system",
+  projects: {
+    [DEFAULT_PROJECT_ID]: { tabs: [consoleTab(1, "select 1"), consoleTab(2, "select 2")], activeTabId: "console:1", expanded: ["[\"c\",\"demo-local\"]"] },
+    [DEMO_PROJECT_ID]: { tabs: [consoleTab(3, "select 3", "demo-analytics")], activeTabId: "console:3", expanded: [] }
+  }
+}
+
 const start = () =>
   Effect.map(Story.make(AppNoDeps, {}), (s) =>
-    s.keepPending("connections").subscription("loadWorkspace", AppMessage.NeededWorkspace()).resolve(LoadWorkspace, AppMessage.CompletedLoadWorkspace({ state: null })).loaded("connections", demoProfiles))
+    s.keepPending("connections").loaded("projects", demoProjects).subscription("loadWorkspace", AppMessage.NeededWorkspace()).resolve(LoadWorkspace, AppMessage.CompletedLoadWorkspace({ state: null, projectIds: [] })).loaded("connections", demoProfiles))
 
 describe("App story", () => {
   it.effect("loads the workspace while it isn't loaded, so a hot reload that interrupts the load starts it again", () =>
@@ -18,8 +42,8 @@ describe("App story", () => {
       const s = yield* Story.make(AppNoDeps, {})
       // Nothing runs from init; the subscription asks for the workspace instead.
       assert.include(s.subscriptions, "loadWorkspace")
-      s.keepPending("connections").subscription("loadWorkspace", AppMessage.NeededWorkspace()).expectExact(LoadWorkspace)
-      s.resolve(LoadWorkspace, AppMessage.CompletedLoadWorkspace({ state: null })).loaded("connections", demoProfiles)
+      s.keepPending("connections").loaded("projects", demoProjects).subscription("loadWorkspace", AppMessage.NeededWorkspace()).expectExact(LoadWorkspace)
+      s.resolve(LoadWorkspace, AppMessage.CompletedLoadWorkspace({ state: null, projectIds: [] })).loaded("connections", demoProfiles)
       assert.isTrue(s.model.loaded)
       assert.notInclude(s.subscriptions, "loadWorkspace")
     }))
@@ -58,16 +82,16 @@ describe("App story", () => {
   it.effect("restores a saved workspace and clamps the sidebar width", () =>
     Effect.gen(function*() {
       const s = yield* Story.make(AppNoDeps, {})
-      s.keepPending("connections").subscription("loadWorkspace", AppMessage.NeededWorkspace()).resolve(LoadWorkspace, AppMessage.CompletedLoadWorkspace({
+      s.keepPending("connections").loaded("projects", demoProjects).subscription("loadWorkspace", AppMessage.NeededWorkspace()).resolve(LoadWorkspace, AppMessage.CompletedLoadWorkspace({
         state: {
-          version: 1,
-          tabs: [{ _tag: "Console", id: "console:3", connectionId: "demo-local", database: "sample", title: "Console 3", sql: "select 1" }],
-          activeTabId: "console:3",
+          version: 2,
+          activeProjectId: DEFAULT_PROJECT_ID,
           sidebarWidth: 9999,
           sidebarVisible: false,
           theme: "dark",
-          expanded: []
-        }
+          projects: { [DEFAULT_PROJECT_ID]: { tabs: [consoleTab(3, "select 1")], activeTabId: "console:3", expanded: [] } }
+        },
+        projectIds: [DEFAULT_PROJECT_ID]
       }))
         .loaded("connections", demoProfiles)
         .keepPending("activeSession")
@@ -88,11 +112,121 @@ describe("App story", () => {
     }))
 })
 
+describe("App story: projects", () => {
+  const load = (state: WorkspaceState | null, projectIds: ReadonlyArray<string>) =>
+    Effect.map(Story.make(AppNoDeps, {}), (s) =>
+      s.keepPending("connections").loaded("projects", demoProjects).subscription("loadWorkspace", AppMessage.NeededWorkspace())
+        .resolve(LoadWorkspace, AppMessage.CompletedLoadWorkspace({ state, projectIds }))
+        .loaded("connections", demoProfiles)
+        .keepPending("activeSession"))
+
+  it.effect("switching away and back keeps console drafts and the active tab, and saves every project", () =>
+    Effect.gen(function*() {
+      const s = yield* load(twoProjects, [DEFAULT_PROJECT_ID, DEMO_PROJECT_ID])
+      s.send(AppMessage.ClickedTab({ id: "console:2" }))
+        .send(AppMessage.UpdatedDraftConsole({ tabId: "console:2", sql: "select 'draft'" }))
+        .send(AppMessage.StartedQueryConsole({ tabId: "console:2", queryId: "q1", label: "select" }))
+        .send(AppMessage.PickedProject({ projectId: DEMO_PROJECT_ID }))
+        .keepPending("activeSession")
+      assert.strictEqual(s.model.activeProjectId, DEMO_PROJECT_ID)
+      assert.deepStrictEqual(s.model.tabs.map((t) => t.id), ["console:3"])
+      assert.strictEqual(s.model.activeTabId, "console:3")
+      assert.deepStrictEqual(s.model.expanded, [])
+      // The other project's consoles unmount, which cancels their queries: no timer is left.
+      assert.deepStrictEqual(s.model.running, {})
+
+      s.send(AppMessage.PickedProject({ projectId: DEFAULT_PROJECT_ID }))
+        .loaded("activeSession", { sessionId: "s", connectionId: "demo-local", database: "sample", serverVersion: "16", user: "u", readOnly: false })
+      assert.strictEqual(s.model.activeTabId, "console:2")
+      const draft = s.model.tabs.find((t) => t.id === "console:2")
+      assert.strictEqual(draft?._tag === "Console" ? draft.sql : null, "select 'draft'")
+      assert.deepStrictEqual(s.model.expanded, ["[\"c\",\"demo-local\"]"])
+      assert.deepStrictEqual(Object.keys(s.model.projectWorkspaces), [DEMO_PROJECT_ID])
+
+      // A new console is numbered across projects.
+      s.send(AppMessage.PressedShortcut({ shortcut: "newConsole" }))
+      assert.strictEqual(s.model.activeTabId, "console:4")
+      s.resolve(SaveWorkspace, Component.noop)
+    }))
+
+  it.effect("a deleted active project falls back to the first project", () =>
+    Effect.gen(function*() {
+      const s = yield* load({ ...twoProjects, activeProjectId: DEMO_PROJECT_ID }, [DEFAULT_PROJECT_ID])
+      assert.strictEqual(s.model.activeProjectId, DEFAULT_PROJECT_ID)
+      assert.deepStrictEqual(s.model.tabs.map((t) => t.id), ["console:1", "console:2"])
+      assert.deepStrictEqual(s.model.projectWorkspaces, {})
+    }))
+
+  it.effect("a connection saved into another project takes its tabs along", () =>
+    Effect.gen(function*() {
+      const s = yield* load(twoProjects, [DEFAULT_PROJECT_ID, DEMO_PROJECT_ID])
+      const local = demoProfiles.find((p) => p.id === "demo-local")!
+      s.send(AppMessage.SavedConnectionEditor({ profile: { ...local, projectId: DEMO_PROJECT_ID } }))
+      assert.deepStrictEqual(s.model.tabs, [])
+      assert.deepStrictEqual(s.model.expanded, [])
+      const demo = s.model.projectWorkspaces[DEMO_PROJECT_ID]
+      assert.deepStrictEqual(demo?.tabs.map((t) => t.id), ["console:3", "console:1", "console:2"])
+      assert.include(demo?.expanded ?? [], "[\"c\",\"demo-local\"]")
+      // Saving without a move changes no tabs.
+      s.send(AppMessage.SavedConnectionEditor({ profile: demoProfiles.find((p) => p.id === "demo-analytics")! }))
+      s.resolve(SaveWorkspace, Component.noop)
+    }))
+
+  it.effect("the palette switches project", () =>
+    Effect.gen(function*() {
+      const s = yield* load(twoProjects, [DEFAULT_PROJECT_ID, DEMO_PROJECT_ID])
+      s.send(AppMessage.ClickedOpenPalette())
+        .send(AppMessage.PickedPaletteAction({ action: { _tag: "SwitchProject", projectId: DEMO_PROJECT_ID } }))
+        .keepPending("activeSession")
+      assert.isFalse(s.model.paletteOpen)
+      assert.strictEqual(s.model.activeProjectId, DEMO_PROJECT_ID)
+      assert.deepStrictEqual(s.model.tabs.map((t) => t.id), ["console:3"])
+      s.resolve(SaveWorkspace, Component.noop)
+    }))
+
+  it.effect("a new project becomes active; deleting the active project falls back to the first remaining one", () =>
+    Effect.gen(function*() {
+      const s = yield* load(twoProjects, [DEFAULT_PROJECT_ID, DEMO_PROJECT_ID])
+      s.send(AppMessage.RequestedNewProjectSwitcher())
+      assert.isTrue(s.model.projectEditor.open)
+      assert.isNull(s.model.projectEditor.projectId)
+      s.send(AppMessage.SavedProjectEditor({ projectId: "p-new", created: true }))
+      assert.isFalse(s.model.projectEditor.open)
+      assert.strictEqual(s.model.activeProjectId, "p-new")
+      assert.deepStrictEqual(s.model.tabs, [])
+
+      s.send(AppMessage.PickedPaletteAction({ action: { _tag: "EditProject" } }))
+      assert.strictEqual(s.model.projectEditor.projectId, "p-new")
+      s.send(AppMessage.SavedProjectEditor({ projectId: "p-new", created: false }))
+      assert.strictEqual(s.model.activeProjectId, "p-new")
+
+      s.send(AppMessage.PickedProject({ projectId: DEMO_PROJECT_ID })).keepPending("activeSession")
+        .send(AppMessage.RequestedDeleteProjectSwitcher())
+      assert.deepStrictEqual(s.model.deletingProject.projectId, DEMO_PROJECT_ID)
+      s.send(AppMessage.DeletedProjectDialog({ projectId: DEMO_PROJECT_ID }))
+        .loaded("activeSession", { sessionId: "s", connectionId: "demo-local", database: "sample", serverVersion: "16", user: "u", readOnly: false })
+      assert.isFalse(s.model.deletingProject.open)
+      assert.strictEqual(s.model.activeProjectId, DEFAULT_PROJECT_ID)
+      assert.deepStrictEqual(s.model.tabs.map((t) => t.id), ["console:1", "console:2"])
+      assert.notProperty(s.model.projectWorkspaces, DEMO_PROJECT_ID)
+      s.resolve(SaveWorkspace, Component.noop)
+    }))
+
+  it.effect("deleting a connection closes its tabs in whichever project holds them", () =>
+    Effect.gen(function*() {
+      const s = yield* load(twoProjects, [DEFAULT_PROJECT_ID, DEMO_PROJECT_ID])
+      s.send(AppMessage.DeletedConnectionExplorer({ connectionId: "demo-analytics" }))
+      assert.deepStrictEqual(s.model.projectWorkspaces[DEMO_PROJECT_ID]?.tabs, [])
+      assert.strictEqual(s.model.tabs.length, 2)
+      s.resolve(SaveWorkspace, Component.noop)
+    }))
+})
+
 describe("App scene", () => {
   it.effect("shows the welcome screen with the shortcut list", () =>
     Effect.gen(function*() {
       const s = yield* HtmlScene.make(AppNoDeps, {})
-      s.keepPending("connections").subscription("loadWorkspace", AppMessage.NeededWorkspace()).resolve(LoadWorkspace, AppMessage.CompletedLoadWorkspace({ state: null }))
+      s.keepPending("connections").loaded("projects", demoProjects).subscription("loadWorkspace", AppMessage.NeededWorkspace()).resolve(LoadWorkspace, AppMessage.CompletedLoadWorkspace({ state: null, projectIds: [] }))
         .loaded("connections", demoProfiles)
         .expect(Locator.text("DataDan")).toExist()
         .expect(Locator.text("Search objects and actions")).toExist()

@@ -16,6 +16,7 @@ import type { ColorTag } from "../../domain/Connection.ts"
 import { ObjectTarget, ObjectView, tabTitle, Theme, WorkspaceTab } from "../../domain/Workspace.ts"
 import { GetCompletion } from "../../queries/Catalog.ts"
 import { ListConnections, OpenSession } from "../../queries/Connections.ts"
+import { ListProjects } from "../../queries/Projects.ts"
 import { objectIcon, parseNodeId } from "../explorer/tree.ts"
 
 export const PaletteAction = Schema.Union([
@@ -26,7 +27,10 @@ export const PaletteAction = Schema.Union([
   Schema.TaggedStruct("EditConnection", { connectionId: Schema.String }),
   Schema.TaggedStruct("SetTheme", { theme: Theme }),
   Schema.TaggedStruct("ToggleSidebar", {}),
-  Schema.TaggedStruct("CloseTab", {})
+  Schema.TaggedStruct("CloseTab", {}),
+  Schema.TaggedStruct("SwitchProject", { projectId: Schema.String }),
+  Schema.TaggedStruct("NewProject", {}),
+  Schema.TaggedStruct("EditProject", {})
 ])
 export type PaletteAction = typeof PaletteAction.Type
 
@@ -45,6 +49,8 @@ export const CommandPaletteEvents = UiSchema.TaggedEnum({
 
 export const CommandPaletteProps = Schema.Struct({
   open: Schema.Boolean,
+  /** Connections are offered from this project only; the others can be switched to. */
+  activeProjectId: Schema.String,
   tabs: Schema.Array(WorkspaceTab),
   expanded: Schema.Array(Schema.String),
   activeTabId: Schema.NullOr(Schema.String)
@@ -86,6 +92,7 @@ const CommandPaletteDef = Html.component({
   events: CommandPaletteEvents,
   queries: {
     connections: { query: ListConnections, args: () => ({}) },
+    projects: { query: ListProjects, args: () => ({}) },
     sessions: { queryMany: OpenSession, args: ({ props }) => props.open ? contexts(props) : [] },
     catalogs: {
       queryMany: GetCompletion,
@@ -167,7 +174,7 @@ const itemsOf = (props: typeof CommandPaletteProps.Type, queries: Queries, query
       }
     }
   }
-  for (const profile of connections) {
+  for (const profile of connections.filter((p) => p.projectId === props.activeProjectId)) {
     items.push({
       id: `console:${profile.id}`,
       section: "Connections",
@@ -191,6 +198,8 @@ const itemsOf = (props: typeof CommandPaletteProps.Type, queries: Queries, query
   }
   const actions: ReadonlyArray<readonly [string, IconName, PaletteAction, string]> = [
     ["New connection…", "add", { _tag: "NewConnection" }, "⌘N"],
+    ["New project…", "project", { _tag: "NewProject" }, ""],
+    ["Edit project…", "edit", { _tag: "EditProject" }, ""],
     ["Toggle sidebar", "sidebar", { _tag: "ToggleSidebar" }, "⌘B"],
     ["Close tab", "close", { _tag: "CloseTab" }, "⌘W"],
     ["Theme: follow the system", "systemTheme", { _tag: "SetTheme", theme: "system" }, ""],
@@ -199,6 +208,21 @@ const itemsOf = (props: typeof CommandPaletteProps.Type, queries: Queries, query
   ]
   for (const [label, icon, action, keys] of actions) {
     items.push({ id: `action:${label}`, section: "Actions", label, detail: keys, icon, color: null, action, alternate: null })
+  }
+  const projects = AsyncResult.isSuccess(queries.projects) ? queries.projects.value : []
+  for (const project of projects) {
+    if (project.id === props.activeProjectId) continue
+    const count = connections.filter((p) => p.projectId === project.id).length
+    items.push({
+      id: `project:${project.id}`,
+      section: "Projects",
+      label: `Switch to project: ${project.name}`,
+      detail: `${count} ${count === 1 ? "connection" : "connections"}`,
+      icon: "project",
+      color: null,
+      action: { _tag: "SwitchProject", projectId: project.id },
+      alternate: null
+    })
   }
   if (query.trim() === "") {
     // Without a query: tabs, then connections and actions; objects only by search.
@@ -334,5 +358,5 @@ export const CommandPaletteNoDeps = CommandPaletteDef.make({
 })
 
 export const CommandPalette = CommandPaletteNoDeps.pipe(
-  Component.provide(Layer.mergeAll(ListConnections.layer, OpenSession.layer, GetCompletion.layer))
+  Component.provide(Layer.mergeAll(ListConnections.layer, ListProjects.layer, OpenSession.layer, GetCompletion.layer))
 )

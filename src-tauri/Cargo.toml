@@ -1,6 +1,6 @@
 [package]
 name = "datadan"
-version = "0.1.0"
+version = "0.2.0"
 description = "A desktop client for browsing and editing databases"
 authors = ["Dan Zabrotski"]
 license = "MIT"
@@ -47,6 +47,10 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 # UI can be driven end to end in a browser (see dev/README.md). Never bundled.
 tiny_http = { version = "0.12", optional = true }
 tauri-plugin-opener = "2"
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico"] }
+roxmltree = "0.21.3"
+base64 = "0.23.1"
 
 [features]
 dev-bridge = ["dep:tiny_http"]
@@ -59,6 +63,7 @@ required-features = ["dev-bridge"]
 [dev-dependencies]
 tempfile = "3"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
+tiny_http = "0.12"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

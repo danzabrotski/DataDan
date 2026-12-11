@@ -6,11 +6,23 @@
 import { Effect, Layer, Redacted } from "effect"
 import type { DatabaseInfo, ObjectInfo, SchemaInfo } from "../domain/Catalog.ts"
 import type { ConnectionProfile, SessionInfo } from "../domain/Connection.ts"
+import { type Project, PROJECT_NAME_MAX, type ProjectIcon } from "../domain/Project.ts"
 import type { EditStatement, HistoryEntry, QueryResult, TransactionStatus } from "../domain/Result.ts"
 import { Backend, backendError, type BackendShape, type RunQueryRequest } from "./Backend.ts"
-import { demoOtherObjects, demoProfiles, demoTables, detailsOf, type MemoryTable, resultColumns } from "./demoData.ts"
+import {
+  demoOtherObjects,
+  demoProfiles,
+  demoProjects,
+  demoTables,
+  detailsOf,
+  type MemoryTable,
+  resultColumns,
+  svgIcon
+} from "./demoData.ts"
 
 export interface MemoryOptions {
+  /** Defaults to the demo projects (Default project and Acme Analytics). */
+  readonly projects?: ReadonlyArray<Project>
   readonly profiles?: ReadonlyArray<ConnectionProfile>
   readonly secrets?: ReadonlyArray<readonly [string, string]>
   readonly tables?: ReadonlyArray<MemoryTable>
@@ -23,6 +35,7 @@ export interface MemoryOptions {
 
 /** What the fake recorded, for assertions. */
 export interface MemoryState {
+  readonly projects: Map<string, Project>
   readonly profiles: Map<string, ConnectionProfile>
   readonly secrets: Map<string, string>
   readonly sessions: Map<string, SessionInfo>
@@ -93,6 +106,7 @@ export const makeMemoryBackend = (options: MemoryOptions = {}): { readonly servi
   const tables = options.tables ?? demoTables
   const otherObjects = options.otherObjects ?? demoOtherObjects
   const state: MemoryState = {
+    projects: new Map((options.projects ?? demoProjects).map((p) => [p.id, p])),
     profiles: new Map((options.profiles ?? demoProfiles).map((p) => [p.id, p])),
     secrets: new Map(options.secrets ?? (options.profiles === undefined ? [["demo-local", "datadan"]] : [])),
     sessions: new Map(),
@@ -226,12 +240,111 @@ export const makeMemoryBackend = (options: MemoryOptions = {}): { readonly servi
     return Effect.succeed(result(request, { commandTag: commandTag(sql, 0) }, status))
   }
 
+  const projectError = (command: string, message: string, hint: string | null = null) =>
+    backendError(command, "invalidInput", message, { hint })
+
+  const findProject = (command: string, id: string) =>
+    Effect.suspend(() => {
+      const project = state.projects.get(id)
+      return project === undefined
+        ? Effect.fail(projectError(command, "This project doesn't exist any more. It may have been deleted."))
+        : Effect.succeed(project)
+    })
+
+  /** An icon command: the address or path `not-an-image` fails like a page or a text file would. */
+  const setIcon = (command: string, projectId: string, input: string, source: ProjectIcon["source"]) =>
+    delay(Effect.flatMap(findProject(command, projectId), (project) => {
+      if (input.includes("not-an-image")) {
+        return Effect.fail(projectError(
+          command,
+          "That address is a web page, not an image.",
+          "Use the address of the image itself: right-click the image and copy its address."
+        ))
+      }
+      const saved: Project = {
+        ...project,
+        icon: { dataUrl: svgIcon("#0ea5e9", project.name.trim().charAt(0).toUpperCase() || "?"), source },
+        updatedAt: now()
+      }
+      state.projects.set(projectId, saved)
+      return Effect.succeed(saved)
+    }))
+
+  const deleteConnectionNow = (id: string) => {
+    state.profiles.delete(id)
+    state.secrets.delete(id)
+    for (const [sessionId, info] of state.sessions) if (info.connectionId === id) state.sessions.delete(sessionId)
+  }
+
   const service: BackendShape = {
+    listProjects: delay(Effect.sync(() => Array.from(state.projects.values()))),
+    saveProject: ({ id, name }) =>
+      delay(Effect.suspend(() => {
+        const trimmed = name.trim()
+        if (trimmed === "") return Effect.fail(projectError("projects_save", "Enter a project name."))
+        if (Array.from(trimmed).length > PROJECT_NAME_MAX) {
+          return Effect.fail(projectError("projects_save", `The project name is too long; use at most ${PROJECT_NAME_MAX} characters.`))
+        }
+        for (const other of state.projects.values()) {
+          if (other.id !== id && other.name.toLowerCase() === trimmed.toLowerCase()) {
+            return Effect.fail(projectError("projects_save", `A project named "${trimmed}" already exists.`, "Choose another name."))
+          }
+        }
+        const existing = state.projects.get(id)
+        const saved: Project = existing === undefined
+          ? { id, name: trimmed, icon: null, createdAt: now(), updatedAt: now() }
+          : { ...existing, name: trimmed, updatedAt: existing.name === trimmed ? existing.updatedAt : now() }
+        state.projects.set(id, saved)
+        return Effect.succeed(saved)
+      })),
+    deleteProject: (id) =>
+      delay(Effect.suspend(() => {
+        if (!state.projects.has(id)) return Effect.void
+        if (state.projects.size <= 1) {
+          return Effect.fail(projectError("projects_delete", "The last project can't be deleted.", "Create another project first, or rename this one."))
+        }
+        for (const profile of Array.from(state.profiles.values())) if (profile.projectId === id) deleteConnectionNow(profile.id)
+        state.projects.delete(id)
+        return Effect.void
+      })),
+    setProjectIconFromFile: (projectId, path) =>
+      setIcon("project_icon_set_file", projectId, path, { _tag: "File", fileName: path.split(/[\\/]/).at(-1) ?? path }),
+    setProjectIconFromUrl: (projectId, url) => setIcon("project_icon_set_url", projectId, url, { _tag: "Url", url }),
+    previewProjectIcon: (input) =>
+      delay(Effect.suspend(() => {
+        const text = input._tag === "File" ? input.path : input.url
+        if (text.includes("not-an-image")) {
+          return Effect.fail(projectError(
+            "project_icon_preview",
+            "That address is a web page, not an image.",
+            "Use the address of the image itself: right-click the image and copy its address."
+          ))
+        }
+        const source: ProjectIcon["source"] = input._tag === "File"
+          ? { _tag: "File", fileName: input.path.split(/[\\/]/).at(-1) ?? input.path }
+          : { _tag: "Url", url: input.url }
+        return Effect.succeed({ dataUrl: svgIcon("#10b981", "★"), source })
+      })),
+    setProjectIconFromPreview: (projectId, icon) =>
+      delay(Effect.map(findProject("project_icon_set_data", projectId), (project) => {
+        const saved: Project = { ...project, icon, updatedAt: now() }
+        state.projects.set(projectId, saved)
+        return saved
+      })),
+    clearProjectIcon: (projectId) =>
+      delay(Effect.map(findProject("project_icon_clear", projectId), (project) => {
+        const saved: Project = { ...project, icon: null, updatedAt: now() }
+        state.projects.set(projectId, saved)
+        return saved
+      })),
     listConnections: delay(Effect.sync(() =>
       Array.from(state.profiles.values()).map((p) => ({ ...p, hasPassword: state.secrets.has(p.id) }))
     )),
     saveConnection: (profile, password) =>
-      delay(Effect.sync(() => {
+      delay(Effect.suspend(() => {
+        if (!state.projects.has(profile.projectId)) {
+          return Effect.fail(projectError("connections_save", "This connection's project doesn't exist any more.", "Choose another project for the connection."))
+        }
         if (password._tag === "Set") state.secrets.set(profile.id, Redacted.value(password.value))
         if (password._tag === "Clear") state.secrets.delete(profile.id)
         const existing = state.profiles.get(profile.id)
@@ -243,7 +356,7 @@ export const makeMemoryBackend = (options: MemoryOptions = {}): { readonly servi
         }
         state.profiles.set(profile.id, saved)
         for (const [id, info] of state.sessions) if (info.connectionId === profile.id) state.sessions.delete(id)
-        return saved
+        return Effect.succeed(saved)
       })),
     duplicateConnection: (id, newId, name) =>
       delay(Effect.suspend(() => {
@@ -255,14 +368,12 @@ export const makeMemoryBackend = (options: MemoryOptions = {}): { readonly servi
         state.profiles.set(newId, copy)
         return Effect.succeed(copy)
       })),
-    deleteConnection: (id) =>
-      delay(Effect.sync(() => {
-        state.profiles.delete(id)
-        state.secrets.delete(id)
-        for (const [sessionId, info] of state.sessions) if (info.connectionId === id) state.sessions.delete(sessionId)
-      })),
+    deleteConnection: (id) => delay(Effect.sync(() => deleteConnectionNow(id))),
     testConnection: (profile, password) =>
       delay(Effect.suspend(() => {
+        if (!state.projects.has(profile.projectId)) {
+          return Effect.fail(projectError("connections_test", "This connection's project doesn't exist any more.", "Choose another project for the connection."))
+        }
         const secret = password._tag === "Set" ? Redacted.value(password.value) : password._tag === "Keep" ? state.secrets.get(profile.id) : undefined
         if (profile.host === "unreachable.invalid") {
           return Effect.fail(backendError("connections_test", "unreachable", `Couldn't connect to ${profile.host}:${profile.port}: connection refused.`))

@@ -1,16 +1,19 @@
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing"
 import { Component } from "effect/ui"
-import { Story } from "effect/ui/testing"
+import { Story, Locator } from "effect/ui/testing"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import type { DatabaseInfo, ObjectInfo, SchemaInfo } from "../../domain/Catalog.ts"
 import type { SessionInfo } from "../../domain/Connection.ts"
 import { backendError } from "../../services/Backend.ts"
-import { demoProfiles } from "../../services/demoData.ts"
+import { DEFAULT_PROJECT_ID } from "../../domain/Project.ts"
+import { DEMO_PROJECT_ID, demoProfiles } from "../../services/demoData.ts"
 import { CloseSessions, ExplorerEvents, ExplorerMessage, ExplorerNoDeps } from "./Explorer.ts"
 import { connectionNode, databaseNode, flatten, nodeId, parseNodeId } from "./tree.ts"
 
 const local = demoProfiles[0]!
+const inDefault = { projectId: DEFAULT_PROJECT_ID, projectName: "Default project" }
 const session: SessionInfo = {
   sessionId: "s1",
   connectionId: local.id,
@@ -87,10 +90,29 @@ describe("tree", () => {
   })
 })
 
+describe("Explorer scene: projects", () => {
+  it.effect("lists only the active project's connections", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(ExplorerNoDeps, { initialExpanded: [], projectId: DEMO_PROJECT_ID, projectName: "Acme Analytics" })
+      s.loaded("connections", demoProfiles)
+        .expect(Locator.text("Analytics replica")).toExist()
+        .expect(Locator.text("Reporting")).toExist()
+        .expect(Locator.text("Local dev")).toBeAbsent()
+    }))
+
+  it.effect("shows an empty state that names a project without connections", () =>
+    Effect.gen(function*() {
+      const s = yield* HtmlScene.make(ExplorerNoDeps, { initialExpanded: [], projectId: "empty", projectName: "Side project" })
+      s.loaded("connections", demoProfiles)
+        .expect(Locator.text("No connections in Side project")).toExist()
+        .expect(HtmlLocator.role("button", { name: "New connection" })).toExist()
+    }))
+})
+
 describe("Explorer story", () => {
   it.effect("expands a connection and its default database, and reports it", () =>
     Effect.gen(function*() {
-      const s = yield* Story.make(ExplorerNoDeps, { initialExpanded: [] })
+      const s = yield* Story.make(ExplorerNoDeps, { initialExpanded: [], ...inDefault })
       s.loaded("connections", demoProfiles)
         .send(ExplorerMessage.ClickedRow({ id: connectionNode(local.id) }))
       const expanded = [connectionNode(local.id), databaseNode(local.id, local.database)]
@@ -104,7 +126,8 @@ describe("Explorer story", () => {
       const target = { connectionId: local.id, database: "sample", schema: "public", name: "orders", kind: "table" as const, signature: null }
       const id = nodeId({ _tag: "Object", target })
       const s = yield* Story.make(ExplorerNoDeps, {
-        initialExpanded: [connectionNode(local.id), databaseNode(local.id, "sample"), schemaNode, tablesNode]
+        initialExpanded: [connectionNode(local.id), databaseNode(local.id, "sample"), schemaNode, tablesNode],
+        ...inDefault
       })
       s.loaded("connections", demoProfiles)
         .loaded("sessions", { connectionId: local.id, database: null }, session)
@@ -122,7 +145,7 @@ describe("Explorer story", () => {
   it.effect("disconnecting closes the sessions and collapses the connection", () =>
     Effect.gen(function*() {
       const expanded = [connectionNode(local.id), databaseNode(local.id, "sample")]
-      const s = yield* Story.make(ExplorerNoDeps, { initialExpanded: expanded })
+      const s = yield* Story.make(ExplorerNoDeps, { initialExpanded: expanded, ...inDefault })
       s.loaded("connections", demoProfiles)
         .loaded("sessions", { connectionId: local.id, database: null }, session)
         .loaded("sessions", { connectionId: local.id, database: "sample" }, session)

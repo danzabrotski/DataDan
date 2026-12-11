@@ -6,6 +6,7 @@
  */
 import type { ColumnInfo, ForeignKeyInfo, ObjectDetails, ObjectInfo, TypeCategory } from "../domain/Catalog.ts"
 import type { ConnectionProfile } from "../domain/Connection.ts"
+import { DEFAULT_PROJECT_ID, type Project } from "../domain/Project.ts"
 import type { Cell, ResultColumn } from "../domain/Result.ts"
 
 export interface MemoryTable {
@@ -226,9 +227,38 @@ export const demoOtherObjects: ReadonlyArray<ObjectInfo> = [
   { schema: "sales", name: "order_status", kind: "enum", signature: null, rowEstimate: null, comment: null }
 ]
 
+/** An SVG icon as a `data:` URL, like the ones the backend returns. */
+export const svgIcon = (fill: string, letter: string): string =>
+  `data:image/svg+xml,${
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="${fill}"/>` +
+        `<text x="16" y="22" font-family="system-ui,sans-serif" font-size="17" font-weight="600" fill="#fff" text-anchor="middle">${letter}</text></svg>`
+    )
+  }`
+
+export const DEMO_PROJECT_ID = "demo-analytics-project"
+
+export const demoProjects: ReadonlyArray<Project> = [
+  {
+    id: DEFAULT_PROJECT_ID,
+    name: "Default project",
+    icon: null,
+    createdAt: "2026-12-01T10:00:00Z",
+    updatedAt: "2026-12-01T10:00:00Z"
+  },
+  {
+    id: DEMO_PROJECT_ID,
+    name: "Acme Analytics",
+    icon: { dataUrl: svgIcon("#7c3aed", "A"), source: { _tag: "Url", url: "https://acme.example/logo.svg" } },
+    createdAt: "2026-12-01T10:00:00Z",
+    updatedAt: "2026-12-01T10:00:00Z"
+  }
+]
+
 export const demoProfiles: ReadonlyArray<ConnectionProfile> = [
   {
     id: "demo-local",
+    projectId: DEFAULT_PROJECT_ID,
     engine: "postgres",
     name: "Local dev",
     color: "green",
@@ -246,6 +276,7 @@ export const demoProfiles: ReadonlyArray<ConnectionProfile> = [
   },
   {
     id: "demo-analytics",
+    projectId: DEMO_PROJECT_ID,
     engine: "postgres",
     name: "Analytics replica",
     color: "purple",
@@ -260,6 +291,24 @@ export const demoProfiles: ReadonlyArray<ConnectionProfile> = [
     hasPassword: true,
     createdAt: "2026-12-01T10:00:00Z",
     updatedAt: "2026-12-01T10:00:00Z"
+  },
+  {
+    id: "demo-reporting",
+    projectId: DEMO_PROJECT_ID,
+    engine: "postgres",
+    name: "Reporting",
+    color: "orange",
+    host: "reporting.internal",
+    port: 5432,
+    database: "reports",
+    user: "reporter",
+    ssl: { mode: "require", caCertPath: null },
+    connectTimeoutSec: 10,
+    readOnly: true,
+    transport: { _tag: "Direct" },
+    hasPassword: false,
+    createdAt: "2026-12-02T10:00:00Z",
+    updatedAt: "2026-12-02T10:00:00Z"
   }
 ]
 

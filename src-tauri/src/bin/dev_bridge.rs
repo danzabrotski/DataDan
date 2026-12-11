@@ -39,6 +39,14 @@ fn json<T: serde::Serialize>(result: Result<T, AppError>) -> Result<Value, AppEr
 
 async fn dispatch(core: &AppCore, command: &str, body: &Value) -> Result<Value, AppError> {
     match command {
+        "projects_list" => json(core.projects_list().await),
+        "projects_save" => json(core.projects_save(request(body)?).await),
+        "projects_delete" => json(core.projects_delete(request(body)?).await),
+        "project_icon_set_file" => json(core.project_icon_set_file(request(body)?).await),
+        "project_icon_set_url" => json(core.project_icon_set_url(request(body)?).await),
+        "project_icon_clear" => json(core.project_icon_clear(request(body)?).await),
+        "project_icon_preview" => json(core.project_icon_preview(request(body)?).await),
+        "project_icon_set_data" => json(core.project_icon_set_data(request(body)?).await),
         "connections_list" => json(core.connections_list().await),
         "connections_save" => json(core.connections_save(request(body)?).await),
         "connections_duplicate" => json(core.connections_duplicate(request(body)?).await),
