@@ -1,5 +1,5 @@
 ---
-status: PAUSED
+status: DONE
 priority: normal
 depends_on: []
 finishes_after: []
@@ -8,7 +8,7 @@ claimed_by: null
 claimed_at: null
 claimed_session: null
 created: "2026-12-11T19:02:28Z"
-updated: "2026-12-11T20:03:06Z"
+updated: "2026-12-11T20:40:38Z"
 ---
 
 # Release v0.2.0: projects
