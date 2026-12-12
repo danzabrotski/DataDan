@@ -40,8 +40,7 @@ export const Button = <M>(
     )
 
 /**
- * A square icon-only button with an accessible name and a CSS tooltip that
- * also shows its shortcut.
+ * Use a native tooltip inside scrolling lists so the hint can't add overflow.
  */
 export const IconButton = <M>(
   h: Html.H<M>,
@@ -53,17 +52,19 @@ export const IconButton = <M>(
     readonly active?: boolean
     readonly tone?: "default" | "danger" | "run" | "accent"
     readonly tooltipSide?: "bottom" | "top" | "right" | "left"
+    readonly nativeTooltip?: boolean
   }
-) =>
-  h.button
+) => {
+  const hint = options.shortcut === undefined ? options.label : `${options.label}  ${options.shortcut}`
+  return h.button
     .attrs({
       type: "button",
       "aria-label": options.label,
-      "data-tooltip": options.shortcut === undefined ? options.label : `${options.label}  ${options.shortcut}`,
-      "data-tooltip-side": options.tooltipSide ?? "bottom"
+      ...(options.nativeTooltip ? { title: hint } : { "data-tooltip": hint, "data-tooltip-side": options.tooltipSide ?? "bottom" })
     })
     .class(
-      "pressable tooltip inline-flex shrink-0 items-center justify-center rounded-md text-fg-muted",
+      "pressable inline-flex shrink-0 items-center justify-center rounded-md text-fg-muted",
+      !options.nativeTooltip && "tooltip",
       "hover:bg-bg-hover hover:text-fg disabled:opacity-40 disabled:pointer-events-none",
       options.size === "sm" ? "size-6" : "size-7",
       options.active === true && "bg-bg-active text-fg",
@@ -72,6 +73,7 @@ export const IconButton = <M>(
       options.tone === "accent" && "text-accent hover:text-accent"
     )
     .children(Icon(h, icons[options.icon], { size: options.size === "sm" ? 14 : 16 }))
+}
 
 /** Keyboard shortcut hint, e.g. Kbd(h, "⌘K"). */
 export const Kbd = <M>(h: Html.H<M>, keys: string) =>

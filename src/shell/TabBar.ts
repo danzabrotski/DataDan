@@ -26,18 +26,21 @@ export const TabBar = <M>(h: Html.H<M>, options: {
   readonly tabs: ReadonlyArray<WorkspaceTab>
   readonly activeTabId: string | null
   readonly sidebarVisible: boolean
+  readonly queriesVisible: boolean
   readonly running: Readonly<Record<string, unknown>>
+  readonly environmentOf: (connectionId: string) => string | undefined
   readonly colorOf: (connectionId: string) => ColorTag | null
   readonly onSelect: (id: string) => M
   readonly onClose: (id: string) => M
   readonly onToggleSidebar: M
+  readonly onToggleQueries: M
   readonly onNewConsole: M
   readonly onOpenPalette: M
   readonly theme: Theme
   readonly onPickTheme: (theme: Theme) => M
 }) =>
   h.div
-    .class("flex h-[38px] shrink-0 items-stretch border-b border-border bg-bg-subtle", !options.sidebarVisible && "pl-[78px]")
+    .class("col-span-2 flex min-w-0 items-stretch border-b border-border bg-bg-subtle", !options.sidebarVisible && "pl-[78px]")
     .attr("data-tauri-drag-region", "")
     .children(
       h.div.class("flex items-center px-1.5").children(
@@ -53,6 +56,7 @@ export const TabBar = <M>(h: Html.H<M>, options: {
         .attrs({ role: "tablist", "aria-label": "Open tabs" })
         .children(options.tabs.map((tab) => {
           const active = tab.id === options.activeTabId
+          const environment = options.environmentOf(tab.connectionId)
           const color = options.colorOf(tab.connectionId)
           const running = tab.id in options.running
           const title = tabTitle(tab)
@@ -76,6 +80,8 @@ export const TabBar = <M>(h: Html.H<M>, options: {
               .on("mousedown", ({ button }) => button === 1 ? options.onClose(tab.id) : undefined)
               .children(
                 running ? Spinner(h, 11) : Icon(h, icons[tabIcon(tab)], { size: 13, class: active ? "text-accent" : "" }),
+                environment && h.span.class("max-w-24 shrink-0 truncate rounded bg-bg-subtle px-1 text-2xs",
+                  environment.toLowerCase() === "production" && "text-danger").attr("title", environment).children(environment),
                 color !== null && ColorDot(h, color, 6),
                 h.span.class("truncate", tab._tag === "Structure" && "italic").children(title)
               ),
@@ -92,6 +98,10 @@ export const TabBar = <M>(h: Html.H<M>, options: {
       h.div.class("min-w-6 flex-1").attr("data-tauri-drag-region", ""),
       h.div.class("flex items-center gap-0.5 px-1.5").children(
         IconButton(h, { icon: "newConsole", label: "New console", shortcut: "⌘T", size: "sm", tooltipSide: "left" }).on("click", options.onNewConsole),
+        IconButton(h, {
+          icon: "queries", label: options.queriesVisible ? "Hide queries" : "Show queries",
+          active: options.queriesVisible, size: "sm", tooltipSide: "left"
+        }).attr("aria-expanded", options.queriesVisible ? "true" : "false").on("click", options.onToggleQueries),
         IconButton(h, { icon: "search", label: "Search", shortcut: "⌘K", size: "sm", tooltipSide: "left" }).on("click", options.onOpenPalette),
         IconButton(h, { icon: themeIcon[options.theme], label: themeLabel[options.theme], size: "sm", tooltipSide: "left" })
           .on("click", options.onPickTheme(nextTheme[options.theme]))

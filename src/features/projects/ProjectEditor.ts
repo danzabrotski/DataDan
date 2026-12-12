@@ -466,6 +466,7 @@ export const DeleteProjectEvents = UiSchema.TaggedEnum({
 export const DeleteProjectProps = Schema.Struct({
   open: Schema.Boolean,
   project: Schema.NullOr(Project),
+  queryCount: Schema.optionalKey(Schema.Number),
   connectionCount: Schema.Number
 })
 
@@ -522,7 +523,10 @@ export const DeleteProjectDialogNoDeps = Html.component({
           alertDialog.viewport(h.div.class("fixed inset-0 grid place-items-center p-6")).children(
             alertDialog.popup(h.div.class("motion-dialog w-full max-w-sm rounded-xl border border-border bg-bg-elevated-solid p-5 shadow-pop")).children(
               alertDialog.title(h.h2.class("text-base font-semibold")).children(`Delete “${h.props.project?.name ?? ""}”?`),
-              alertDialog.description(h.p.class("mt-2 text-sm text-fg-muted")).children(deleteConsequence(h.props.connectionCount)),
+              alertDialog.description(h.p.class("mt-2 text-sm text-fg-muted")).children(
+                h.props.queryCount ? `This deletes ${h.props.queryCount} saved ${h.props.queryCount === 1 ? "query" : "queries"} and the project’s favorites and table views. ` : "",
+                deleteConsequence(h.props.connectionCount)
+              ),
               model.error !== null &&
                 h.div.attr("role", "alert").class("mt-3 rounded-md bg-danger-soft px-2 py-1.5 text-xs text-danger").children(
                   h.p.children(model.error.message),

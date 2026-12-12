@@ -20,6 +20,7 @@ import { ListProjects } from "../../queries/Projects.ts"
 import { objectIcon, parseNodeId } from "../explorer/tree.ts"
 
 export const PaletteAction = Schema.Union([
+  Schema.TaggedStruct("SavedQuery", { id: Schema.String }),
   Schema.TaggedStruct("OpenObject", { target: ObjectTarget, view: ObjectView }),
   Schema.TaggedStruct("SwitchTab", { tabId: Schema.String }),
   Schema.TaggedStruct("NewConsole", { connectionId: Schema.String, database: Schema.String }),
@@ -51,6 +52,7 @@ export const CommandPaletteProps = Schema.Struct({
   open: Schema.Boolean,
   /** Connections are offered from this project only; the others can be switched to. */
   activeProjectId: Schema.String,
+  queries: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, folder: Schema.String }))),
   tabs: Schema.Array(WorkspaceTab),
   expanded: Schema.Array(Schema.String),
   activeTabId: Schema.NullOr(Schema.String)
@@ -130,6 +132,10 @@ const itemsOf = (props: typeof CommandPaletteProps.Type, queries: Queries, query
   const nameOf = (id: string) => connections.find((p) => p.id === id)?.name ?? "connection"
   const colorOf = (id: string) => connections.find((p) => p.id === id)?.color ?? null
   const items: Array<Item> = []
+  for (const q of props.queries ?? []) items.push({
+    id: "saved:" + q.id, section: "Saved Queries", label: q.name, detail: q.folder || "Saved query",
+    icon: "console", color: null, action: { _tag: "SavedQuery", id: q.id }, alternate: null
+  })
   for (const tab of props.tabs) {
     if (tab.id === props.activeTabId) continue
     items.push({

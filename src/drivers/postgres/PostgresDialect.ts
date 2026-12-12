@@ -120,7 +120,7 @@ const isIdentPart = (c: string) => /[A-Za-z0-9_$\u0080-￿]/.test(c)
  * quotes ($tag$…$tag$), line and nested block comments, and BEGIN ATOMIC
  * bodies keep their semicolons. Statements that are only comments are dropped.
  */
-export const splitStatements = (text: string): ReadonlyArray<Statement> => {
+const scanStatements = (text: string, onWord?: (word: string) => void): ReadonlyArray<Statement> => {
   const statements: Array<Statement> = []
   let hasCode = false
   let codeStart = -1
@@ -217,6 +217,7 @@ export const splitStatements = (text: string): ReadonlyArray<Statement> => {
       const from = i
       while (i < n && isIdentPart(text[i]!)) i++
       const word = text.slice(from, i).toLowerCase()
+      onWord?.(word)
       if (word === "atomic" && previousWord === "begin") atomicDepth++
       else if (atomicDepth > 0 && word === "case") atomicDepth++
       else if (atomicDepth > 0 && word === "end") atomicDepth--
@@ -235,6 +236,8 @@ export const splitStatements = (text: string): ReadonlyArray<Statement> => {
   push()
   return statements
 }
+
+export const splitStatements = (text: string) => scanStatements(text)
 
 const writeKeywords = new Set([
   "insert",
@@ -261,17 +264,21 @@ const writeKeywords = new Set([
 ])
 
 /** The first keyword of a statement, skipping comments and opening parentheses. */
-export const firstKeyword = (sql: string): string => {
-  const stripped = sql.replace(/--[^\n]*/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ")
-  const match = /[A-Za-z_]+/.exec(stripped.replace(/^[\s(]+/, ""))
-  return match === null ? "" : match[0].toLowerCase()
+const wordsOf = (sql: string) => {
+  const words: string[] = []
+  scanStatements(sql, word => words.push(word))
+  return words
 }
 
+export const firstKeyword = (sql: string) => wordsOf(sql)[0] ?? ""
+
 const isWrite = (sql: string): boolean => {
-  const keyword = firstKeyword(sql)
+  const words = wordsOf(sql)
+  const keyword = words[0] ?? ""
   if (writeKeywords.has(keyword)) return true
-  // A WITH whose CTEs modify data.
-  return keyword === "with" && /\b(insert|update|delete|merge)\b/i.test(sql)
+  // A modifying CTE or an explicitly typed EXPLAIN ANALYZE.
+  return (keyword === "with" || (keyword === "explain" && words.includes("analyze"))) &&
+    words.some(word => ["insert", "update", "delete", "merge"].includes(word))
 }
 
 // ---------------------------------------------------------------------------

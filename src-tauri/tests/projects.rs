@@ -34,6 +34,7 @@ fn profile(id: &str, project_id: &str) -> ConnectionProfileInput {
         user: "app".into(),
         ssl: SslSettings { mode: SslMode::Disable, ca_cert_path: None },
         connect_timeout_sec: 10,
+        environment: None,
         read_only: false,
         transport: Transport::Direct,
     }

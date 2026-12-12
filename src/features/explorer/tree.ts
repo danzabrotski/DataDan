@@ -342,7 +342,7 @@ export const flatten = (lookup: Lookup): ReadonlyArray<TreeRow> => {
       ref,
       level: 1,
       label: profile.name === "" ? `${profile.host}/${profile.database}` : profile.name,
-      detail: null,
+      detail: profile.environment?.label ?? null,
       icon: "connection",
       expandable: true,
       expanded,

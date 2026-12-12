@@ -3,6 +3,7 @@
  * unplugin-icons; nothing else draws UI icons. Brand marks, which Solar does
  * not have, come from Simple Icons and are kept apart in `brands`.
  */
+import star from "~icons/solar/star-linear"
 import addCircle from "~icons/solar/add-circle-linear"
 import altArrowDown from "~icons/solar/alt-arrow-down-linear"
 import altArrowRight from "~icons/solar/alt-arrow-right-linear"
@@ -23,6 +24,9 @@ import download from "~icons/solar/download-linear"
 import eye from "~icons/solar/eye-linear"
 import eyeClosed from "~icons/solar/eye-closed-linear"
 import filter from "~icons/solar/filter-linear"
+import folderPlus from "~icons/solar/folder-plus-linear"
+import folderCode from "~icons/solar/folder-code-linear"
+import minus from "~icons/solar/minus-linear"
 import folder from "~icons/solar/folder-linear"
 import folderOpen from "~icons/solar/folder-open-linear"
 import history from "~icons/solar/history-linear"
@@ -73,6 +77,7 @@ import x from "~icons/simple-icons/x"
 import youtube from "~icons/simple-icons/youtube"
 
 export const icons = {
+  star,
   add: addCircle,
   chevronDown: altArrowDown,
   chevronRight: altArrowRight,
@@ -93,6 +98,9 @@ export const icons = {
   show: eye,
   hide: eyeClosed,
   filter,
+  queries: folderCode,
+  newFolder: folderPlus,
+  collapse: minus,
   schema: folder,
   schemaOpen: folderOpen,
   history,

@@ -1,3 +1,4 @@
+import { defaults } from "./domain/Layout.ts"
 import { Component } from "effect/ui"
 import { HtmlScene } from "effect/ui/html/testing"
 import { Locator, Story } from "effect/ui/testing"
@@ -60,7 +61,7 @@ describe("App story", () => {
       assert.strictEqual(s.model.tabs.length, 2)
       assert.strictEqual(s.model.activeTabId, "data:demo-local:sample:public.users")
       // Saving waits for the workspace to hold still (`switch`), so only the last save is left.
-      s.resolve(SaveWorkspace, Component.noop)
+      s.resolve(SaveWorkspace, AppMessage.SavedWorkspace())
     }))
 
   it.effect("opens the palette with ⌘K and a console with ⌘T, and closing a console releases its connection", () =>
@@ -76,7 +77,7 @@ describe("App story", () => {
       assert.lengthOf(s.model.tabs, 0)
       s.expectExact(SaveWorkspace, CloseConsoleConnection)
         .resolve(CloseConsoleConnection, Component.noop)
-        .resolve(SaveWorkspace, Component.noop)
+        .resolve(SaveWorkspace, AppMessage.SavedWorkspace())
     }))
 
   it.effect("restores a saved workspace and clamps the sidebar width", () =>
@@ -146,7 +147,7 @@ describe("App story: projects", () => {
       // A new console is numbered across projects.
       s.send(AppMessage.PressedShortcut({ shortcut: "newConsole" }))
       assert.strictEqual(s.model.activeTabId, "console:4")
-      s.resolve(SaveWorkspace, Component.noop)
+      s.resolve(SaveWorkspace, AppMessage.SavedWorkspace())
     }))
 
   it.effect("a deleted active project falls back to the first project", () =>
@@ -169,7 +170,7 @@ describe("App story: projects", () => {
       assert.include(demo?.expanded ?? [], "[\"c\",\"demo-local\"]")
       // Saving without a move changes no tabs.
       s.send(AppMessage.SavedConnectionEditor({ profile: demoProfiles.find((p) => p.id === "demo-analytics")! }))
-      s.resolve(SaveWorkspace, Component.noop)
+      s.resolve(SaveWorkspace, AppMessage.SavedWorkspace())
     }))
 
   it.effect("the palette switches project", () =>
@@ -181,7 +182,7 @@ describe("App story: projects", () => {
       assert.isFalse(s.model.paletteOpen)
       assert.strictEqual(s.model.activeProjectId, DEMO_PROJECT_ID)
       assert.deepStrictEqual(s.model.tabs.map((t) => t.id), ["console:3"])
-      s.resolve(SaveWorkspace, Component.noop)
+      s.resolve(SaveWorkspace, AppMessage.SavedWorkspace())
     }))
 
   it.effect("a new project becomes active; deleting the active project falls back to the first remaining one", () =>
@@ -201,6 +202,11 @@ describe("App story: projects", () => {
       assert.strictEqual(s.model.activeProjectId, "p-new")
 
       s.send(AppMessage.PickedProject({ projectId: DEMO_PROJECT_ID })).keepPending("activeSession")
+        .send(AppMessage.ChangedLibrary({ tabId: "", saved: null, library: {
+          serial: 1, folders: [], queries: [{ id: "1", name: "sample", sql: "select 1", folder: "" }]
+        } }))
+        .send(AppMessage.ToggledFavorite({ target: { ...target, connectionId: "demo-analytics" } }))
+        .send(AppMessage.ChangedLayouts({ connectionId: "demo-analytics", key: "users", layouts: { current: defaults, views: [] } }))
         .send(AppMessage.RequestedDeleteProjectSwitcher())
       assert.deepStrictEqual(s.model.deletingProject.projectId, DEMO_PROJECT_ID)
       s.send(AppMessage.DeletedProjectDialog({ projectId: DEMO_PROJECT_ID }))
@@ -209,7 +215,10 @@ describe("App story: projects", () => {
       assert.strictEqual(s.model.activeProjectId, DEFAULT_PROJECT_ID)
       assert.deepStrictEqual(s.model.tabs.map((t) => t.id), ["console:1", "console:2"])
       assert.notProperty(s.model.projectWorkspaces, DEMO_PROJECT_ID)
-      s.resolve(SaveWorkspace, Component.noop)
+      assert.notProperty(s.model.libraries, DEMO_PROJECT_ID)
+      assert.notProperty(s.model.layouts, "demo-analytics")
+      assert.isEmpty(s.model.favorites)
+      s.resolve(SaveWorkspace, AppMessage.SavedWorkspace())
     }))
 
   it.effect("deleting a connection closes its tabs in whichever project holds them", () =>
@@ -218,7 +227,7 @@ describe("App story: projects", () => {
       s.send(AppMessage.DeletedConnectionExplorer({ connectionId: "demo-analytics" }))
       assert.deepStrictEqual(s.model.projectWorkspaces[DEMO_PROJECT_ID]?.tabs, [])
       assert.strictEqual(s.model.tabs.length, 2)
-      s.resolve(SaveWorkspace, Component.noop)
+      s.resolve(SaveWorkspace, AppMessage.SavedWorkspace())
     }))
 })
 
@@ -232,3 +241,56 @@ describe("App scene", () => {
         .expect(Locator.text("Search objects and actions")).toExist()
     }))
 })
+
+describe("Project query library", () => {
+  it.effect("keeps saved SQL separate from drafts, survives removal and reopens on another target", () =>
+    Effect.gen(function*() {
+      const s = yield* start()
+      const saved = { name: "Orders", sql: "select 1", id: "q", folder: "" }
+      const library = { serial: 1, folders: [], queries: [saved] }
+      s.send(AppMessage.ChangedLibrary({ library, saved, tabId: "" }))
+        .send(AppMessage.OpenedQuery({ query: saved, connectionId: "demo-local", database: "sample" }))
+        .keepPending("activeSession")
+        .send(AppMessage.UpdatedDraftConsole({ tabId: "console:1", sql: "select 2" }))
+        .send(AppMessage.DeletedConnectionExplorer({ connectionId: "demo-local" }))
+      assert.lengthOf(s.model.tabs, 0)
+      assert.deepStrictEqual(s.model.libraries[DEFAULT_PROJECT_ID], library)
+      s.send(AppMessage.PickedProject({ projectId: DEMO_PROJECT_ID }))
+      assert.isUndefined(s.model.libraries[DEMO_PROJECT_ID])
+      s.send(AppMessage.PickedProject({ projectId: DEFAULT_PROJECT_ID }))
+        .send(AppMessage.OpenedQuery({ query: saved, connectionId: "replacement", database: "test" }))
+        .keepPending("activeSession")
+      assert.include(s.model.tabs[0], { sql: "select 1", connectionId: "replacement", database: "test" })
+      assert.isEmpty(s.model.running)
+      s.resolve(SaveWorkspace, AppMessage.SavedWorkspace())
+    }))
+})
+
+it.effect("distinguishes favorite targets and removes a deleted connection's entries", () =>
+  Effect.gen(function*() {
+    const s = yield* start()
+    const other = { ...target, database: "reporting" }
+    s.send(AppMessage.ToggledFavorite({ target }))
+      .send(AppMessage.ToggledFavorite({ target: other }))
+      .send(AppMessage.ToggledFavorite({ target }))
+    assert.deepStrictEqual(s.model.favorites, [other])
+    s.send(AppMessage.DeletedConnectionExplorer({ connectionId: target.connectionId }))
+    assert.isEmpty(s.model.favorites)
+    s.resolve(SaveWorkspace, AppMessage.SavedWorkspace())
+  }))
+
+it.effect("keeps table layouts with their owning connection across moves and removes them on deletion", () =>
+  Effect.gen(function*() {
+    const s = yield* start()
+    const local = demoProfiles.find(c => c.id === target.connectionId)!
+    const layouts = { current: { ...defaults, pinned: ["id"] }, views: [] }
+    s.send(AppMessage.RequestedOpenObjectExplorer({ target, view: "data", where: "" })).keepPending("activeSession")
+      .send(AppMessage.ChangedLayouts({ key: "table", connectionId: local.id, layouts }))
+      .send(AppMessage.SavedConnectionEditor({ profile: { ...local, projectId: DEMO_PROJECT_ID } }))
+      .send(AppMessage.PickedProject({ projectId: DEMO_PROJECT_ID })).keepPending("activeSession")
+    assert.deepStrictEqual(s.model.layouts[local.id]?.table, layouts)
+    assert.isUndefined(s.model.layouts["demo-analytics"])
+    s.send(AppMessage.DeletedConnectionExplorer({ connectionId: local.id }))
+    assert.isEmpty(s.model.layouts)
+    s.resolve(SaveWorkspace, AppMessage.SavedWorkspace())
+  }))

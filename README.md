@@ -28,6 +28,8 @@ keychain.
 
 ## Features
 
+[What changed in 0.3.0](docs/0.3.0.md)
+
 ### Projects
 
 - Group connections into projects. A switcher at the top of the sidebar shows
@@ -45,6 +47,20 @@ keychain.
 - Connections from 0.1 are in a project named **Default project**, created on
   the first launch of 0.2. A new install starts with it too.
 
+### Saved queries and favorites
+
+- Choose **Save query…** in a console or **+** next to a history entry.
+  Saved Queries belongs to the current project. Use **+** to create a folder,
+  the import button for a UTF-8 `.sql` file, or **…** on a query to rename,
+  move, duplicate, export or delete it.
+- Open a query from the sidebar or ⌘K. Check the connection and database
+  and choose **Open in console**. This creates a draft. Run it when ready,
+  and use **Save query…** to update the saved copy.
+- Star a saved query, or select an object in the Explorer and press **F**
+  or use its context menu. Favorites appear above Saved Queries. Object
+  favorites follow a connection between projects. Saved SQL stays in the
+  project where you saved it, even if you delete the connection.
+
 ### Connections
 
 - Create, edit, duplicate, delete and test connections.
@@ -52,6 +68,15 @@ keychain.
   `verify-full`) with an optional CA file, set a connect timeout, or make the
   connection read-only.
 - Paste a `postgres://` URL or libpq `key=value` settings to fill in the form.
+- Pick Development, Staging, Production or a custom environment. The
+  Explorer and tab bar show the label. Existing connections start unset.
+- Production has two independent confirmations, both initially on. The
+  console checks the selected statements or the entire batch before starting
+  and previews detected writes. The grid asks you to acknowledge the target
+  when reviewing staged edits, including edits from a row form.
+  SQL detection uses keywords and can miss side effects inside functions
+  or dynamic SQL. Use database permissions or a read-only connection to
+  enforce access restrictions.
 - Passwords are stored only in the OS keychain.
 
 ### Schema explorer
@@ -73,7 +98,11 @@ Its DDL is read-only and has a Copy button.
 - Sort by several columns (shift-click adds a key). Filter each column with
   quick filters such as `>10`, `!=x`, `null`, `!null` or a substring, or write
   a raw `WHERE`.
-- Resize, reorder, hide and pin columns.
+- Resize, reorder, hide and pin columns. DataDan remembers these choices,
+  sorting, quick filters and the applied WHERE condition for each table or
+  view. **Table views** saves named layouts and lets you restore, rename
+  or delete them. **Reset layout** clears the current filters and layout
+  while keeping named views. Following a foreign key uses a temporary filter.
 - Cells display values by type and tell NULL apart from an empty string. That
   covers numbers, booleans, timestamps, JSON, arrays, bytea and UUIDs, and long
   text opens in a value viewer.
@@ -274,11 +303,12 @@ profiles.
 - The app data folder holds `projects.json` with the projects,
   `project-icons/` with a copy of each project's icon (PNG or SVG),
   `connections.json` with profile metadata only, `workspace.json` with each
-  project's tabs and the layout, and the query history in
+  project's tabs, saved SQL, favorites and table layouts, and query history in
   `history/<id>.jsonl`. The first launch of 0.2 keeps the 0.1
   `connections.json` as `connections.v1.json.bak`. The history redacts
-  `PASSWORD '…'` literals and connection strings. None of these files holds a
-  secret.
+  `PASSWORD '…'` literals and connection strings. Console drafts, saved queries
+  and filters are stored as plain text exactly as entered. Keep secrets out of
+  them. Environment labels and confirmation settings live in `connections.json`.
 - The webview never receives a stored password. Saving sends a
   `PasswordChange` (`Keep`, `Set` or `Clear`), and connecting sends only the
   connection id, so Rust reads the keychain itself. In the UI the password is a

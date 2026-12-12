@@ -120,10 +120,20 @@ pub enum Transport {
     Direct,
 }
 
-/// What the editor sends when saving or testing a profile.
+/// Optional label and confirmation preferences for a connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Environment {
+    pub label: String,
+    pub confirm_sql: bool,
+    pub confirm_edits: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionProfileInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Environment>,
     pub id: String,
     /// The project the connection belongs to. Required by the commands; the
     /// default (an empty string) only lets version 1 files on disk decode

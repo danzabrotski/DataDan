@@ -15,7 +15,7 @@ const catalog = {
   ]
 }
 const tab = { _tag: "Console" as const, id: "console:1", connectionId: "demo-local", database: "sample", title: "Console 1", sql: "" }
-const props = { open: true, activeProjectId: DEFAULT_PROJECT_ID, tabs: [tab], expanded: [], activeTabId: null }
+const props = { queries: [{ name: "Quarterly report", id: "q", folder: "" }], open: true, activeProjectId: DEFAULT_PROJECT_ID, tabs: [tab], expanded: [], activeTabId: null }
 
 describe("score", () => {
   it("ranks a prefix over a substring over a subsequence, and rejects non-matches", () => {
@@ -33,6 +33,14 @@ describe("CommandPalette story", () => {
         .loaded("projects", demoProjects)
         .loaded("sessions", { connectionId: "demo-local", database: "sample" }, session)
         .loaded("catalogs", { sessionId: "s1", revision: 0 }, catalog))
+
+  it.effect("finds a saved query by name", () =>
+    Effect.gen(function*() {
+      const s = yield* start()
+      s.send(CommandPaletteMessage.UpdatedQuery({ value: "quarterly" }))
+        .send(CommandPaletteMessage.PressedKey({ key: "Enter", shift: false }))
+        .emitted(CommandPaletteEvents.Picked({ action: { _tag: "SavedQuery", id: "q" } }))
+    }))
 
   it.effect("opens the best match, or its structure with Shift+Enter", () =>
     Effect.gen(function*() {

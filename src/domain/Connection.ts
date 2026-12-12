@@ -33,6 +33,12 @@ export type SslSettings = typeof SslSettings.Type
 export const Transport = Schema.Union([Schema.TaggedStruct("Direct", {})])
 export type Transport = typeof Transport.Type
 
+export const Environment = Schema.Struct({
+  label: Schema.String, confirmSql: Schema.Boolean, confirmEdits: Schema.Boolean
+})
+export const production = (p?: ConnectionProfile) =>
+  p?.environment?.label.trim().toLowerCase() === "production" ? p.environment : undefined
+
 /** What the editor sends when saving or testing a profile. */
 export const ConnectionProfileInput = Schema.Struct({
   id: Schema.String,
@@ -40,6 +46,7 @@ export const ConnectionProfileInput = Schema.Struct({
   projectId: Schema.String,
   engine: Engine,
   name: Schema.String,
+  environment: Schema.optionalKey(Environment),
   color: ColorTag,
   host: Schema.String,
   port: Schema.Int,
@@ -127,6 +134,7 @@ export const toInput = (profile: ConnectionProfile): ConnectionProfileInput => (
   projectId: profile.projectId,
   engine: profile.engine,
   name: profile.name,
+  ...(profile.environment && { environment: profile.environment }),
   color: profile.color,
   host: profile.host,
   port: profile.port,

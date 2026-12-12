@@ -3,12 +3,28 @@
  * (through the backend, which keeps it opaque) and restored on launch. It never holds a secret; console drafts
  * are SQL text the user typed.
  */
+import { Layouts } from "./Layout.ts"
+import { Libraries } from "./Library.ts"
 import { Schema } from "effect"
 import { ObjectKind } from "./Catalog.ts"
 import { DEFAULT_PROJECT_ID } from "./Project.ts"
 
 export const Theme = Schema.Literals(["system", "light", "dark"])
 export type Theme = typeof Theme.Type
+
+/** An object in a database, as the explorer, the palette and the grid name it. */
+export const ObjectTarget = Schema.Struct({
+  connectionId: Schema.String,
+  database: Schema.String,
+  schema: Schema.String,
+  name: Schema.String,
+  kind: ObjectKind,
+  signature: Schema.NullOr(Schema.String)
+})
+export type ObjectTarget = typeof ObjectTarget.Type
+
+export const ObjectView = Schema.Literals(["data", "structure"])
+export type ObjectView = typeof ObjectView.Type
 
 export const DataTab = Schema.TaggedStruct("Data", {
   id: Schema.String,
@@ -37,6 +53,7 @@ export const ConsoleTab = Schema.TaggedStruct("Console", {
   id: Schema.String,
   connectionId: Schema.String,
   database: Schema.String,
+  queryId: Schema.optionalKey(Schema.String),
   title: Schema.String,
   /** The editor's text when last saved. */
   sql: Schema.String
@@ -60,10 +77,14 @@ export const emptyProjectWorkspace: ProjectWorkspace = { tabs: [], activeTabId: 
 /** workspace.json as 0.2 writes it: the layout is global, tabs are per project. */
 export const WorkspaceState = Schema.Struct({
   version: Schema.Literal(2),
+  favorites: Schema.optionalKey(Schema.Array(ObjectTarget)),
+  layouts: Schema.optionalKey(Layouts),
+  libraries: Schema.optionalKey(Libraries),
   activeProjectId: Schema.String,
   theme: Theme,
   sidebarWidth: Schema.Number,
   sidebarVisible: Schema.Boolean,
+  queriesVisible: Schema.optionalKey(Schema.Boolean),
   projects: Schema.Record(Schema.String, ProjectWorkspace)
 })
 export type WorkspaceState = typeof WorkspaceState.Type
@@ -115,17 +136,3 @@ export const tabTitle = (tab: WorkspaceTab): string => {
       return tab.title
   }
 }
-
-/** An object in a database, as the explorer, the palette and the grid name it. */
-export const ObjectTarget = Schema.Struct({
-  connectionId: Schema.String,
-  database: Schema.String,
-  schema: Schema.String,
-  name: Schema.String,
-  kind: ObjectKind,
-  signature: Schema.NullOr(Schema.String)
-})
-export type ObjectTarget = typeof ObjectTarget.Type
-
-export const ObjectView = Schema.Literals(["data", "structure"])
-export type ObjectView = typeof ObjectView.Type

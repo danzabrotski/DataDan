@@ -26,6 +26,17 @@ const saved = {
 }
 
 describe("ConnectionEditor story", () => {
+  it.effect("keeps production confirmations independent", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: saved, initialProjectId: DEFAULT_PROJECT_ID })
+      s.loaded("projects", demoProjects)
+        .send(ConnectionEditorMessage.EnvironmentChanged({ field: "environment", value: "Production" }))
+        .send(ConnectionEditorMessage.GuardChanged({ field: "confirmSql", checked: false }))
+        .send(ConnectionEditorMessage.Submitted()).expectExact(SaveConnection)
+      assert.deepInclude((s.pending[0]!.command.args as { profile: object }).profile, { environment: { label: "Production", confirmSql: false, confirmEdits: true } })
+      s.resolve(SaveConnection, ConnectionEditorMessage.FailedSaveConnection({ kind: "internal", message: "x", detail: null, hint: null }))
+    }))
+
   it.effect("fills the form from a pasted URL, password included", () =>
     Effect.gen(function*() {
       const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: null, initialProjectId: DEFAULT_PROJECT_ID })
@@ -106,6 +117,7 @@ describe("ConnectionEditor story", () => {
     const form = {
       projectId: DEFAULT_PROJECT_ID,
       name: "",
+      environment: "", customLabel: "", confirmSql: true, confirmEdits: true,
       color: "blue" as const,
       host: "h",
       port: "70000",

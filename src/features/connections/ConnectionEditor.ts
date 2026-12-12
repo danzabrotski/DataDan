@@ -37,9 +37,14 @@ import { FileDialogs } from "../../services/Platform.ts"
 const TextField = Schema.Literals(["name", "host", "port", "database", "user", "caCertPath", "connectTimeout"])
 type TextField = typeof TextField.Type
 
+const presets = ["Development", "Staging", "Production"]
 const Form = Schema.Struct({
   projectId: Schema.String,
   name: Schema.String,
+  environment: Schema.String,
+  customLabel: Schema.String,
+  confirmSql: Schema.Boolean,
+  confirmEdits: Schema.Boolean,
   color: ColorTagSchema,
   host: Schema.String,
   port: Schema.String,
@@ -66,6 +71,8 @@ const TestState = Schema.Union([
 
 export const ConnectionEditorMessage = UiSchema.TaggedEnum({
   UpdatedField: { field: TextField, value: Schema.String },
+  EnvironmentChanged: { field: Schema.Literals(["environment", "customLabel"]), value: Schema.String },
+  GuardChanged: { field: Schema.Literals(["confirmSql", "confirmEdits"]), checked: Schema.Boolean },
   PickedColor: { color: ColorTagSchema },
   PickedSslMode: { mode: SslModeSchema },
   PickedProject: { projectId: Schema.String },
@@ -119,6 +126,10 @@ const formOf = (profile: ConnectionProfile | null, projectId: string): Form => {
   return {
     projectId: p.projectId,
     name: p.name,
+    environment: !p.environment ? "" : presets.includes(p.environment.label) ? p.environment.label : "Custom",
+    customLabel: p.environment?.label ?? "",
+    confirmSql: p.environment?.confirmSql ?? true,
+    confirmEdits: p.environment?.confirmEdits ?? true,
     color: p.color,
     host: p.host,
     port: String(p.port),
@@ -130,6 +141,8 @@ const formOf = (profile: ConnectionProfile | null, projectId: string): Form => {
     readOnly: p.readOnly
   }
 }
+
+const environmentLabel = (form: Form) => form.environment === "Custom" ? form.customLabel.trim() : form.environment
 
 type Errors = Partial<Record<TextField, string>>
 
@@ -154,6 +167,9 @@ const profileInput = (id: string, form: Form): ConnectionProfileInput => ({
   projectId: form.projectId,
   engine: "postgres",
   name: form.name.trim() === "" ? `${form.host.trim()}/${form.database.trim()}` : form.name.trim(),
+  ...(environmentLabel(form) && { environment: {
+    label: environmentLabel(form), confirmSql: form.confirmSql, confirmEdits: form.confirmEdits
+  } }),
   color: form.color,
   host: form.host.trim(),
   port: Number(form.port),
@@ -355,6 +371,8 @@ export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
   update: {
     UpdatedField: ($, { field, value }) =>
       $.evolve({ form: { ...$.model.form, [field]: value }, test: null, saveError: null }),
+    EnvironmentChanged: ($, { field, value }) => $.evolve({ form: { ...$.model.form, [field]: value } }),
+    GuardChanged: ($, { field, checked }) => $.evolve({ form: { ...$.model.form, [field]: checked } }),
     PickedColor: ($, { color }) => $.evolve({ form: { ...$.model.form, color } }),
     PickedSslMode: ($, { mode }) => $.evolve({ form: { ...$.model.form, sslMode: mode }, test: null }),
     PickedProject: ($, { projectId }) => $.evolve({ form: { ...$.model.form, projectId }, saveError: null }),
@@ -490,6 +508,23 @@ export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
                       )
                     ),
                     ProjectField(h, model),
+                    h.div.class("grid gap-2 text-xs").children(
+                      h.label.class("flex items-center gap-3").children("Environment",
+                        h.select.class(inputClass).on("change", ({ value }) => ConnectionEditorMessage.EnvironmentChanged({ field: "environment", value }))
+                          .children(["", ...presets, "Custom"].map(label =>
+                            h.option.key("env-" + label).attr("value", label).selected(label === model.form.environment).children(label || "Unset")))),
+                      model.form.environment === "Custom" && h.input.class(inputClass)
+                        .attrs({ "aria-label": "Custom environment", placeholder: "Environment name" }).value(model.form.customLabel)
+                        .on("input", ({ value }) => ConnectionEditorMessage.EnvironmentChanged({ field: "customLabel", value })),
+                      environmentLabel(model.form).toLowerCase() === "production" && h.div.class("grid gap-2 rounded-md bg-danger-soft p-3").children(
+                        (["confirmSql", "confirmEdits"] as const).map(field =>
+                          h.label.key(field).class("flex items-center gap-2").children(
+                            h.input.attr("type", "checkbox").checked(model.form[field])
+                              .on("change", ({ checked }) => ConnectionEditorMessage.GuardChanged({ field, checked })),
+                            field === "confirmSql" ? "Confirm SQL writes on Production" : "Confirm staged edits on Production"
+                          ))
+                      )
+                    ),
                     h.div.class("grid grid-cols-[1fr_96px] gap-3").children(
                       Field(h, { field: "host", label: "Host", value: model.form.host, error: errors.host, placeholder: "localhost" }),
                       Field(h, { field: "port", label: "Port", value: model.form.port, error: errors.port, mono: true })

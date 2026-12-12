@@ -136,6 +136,8 @@ describe("Explorer story", () => {
         .loaded("schemas", { sessionId: "s1", revision: 0 }, schemas)
         .loaded("objects", { sessionId: "s1", schema: "public", revision: 0 }, objects)
         .send(ExplorerMessage.ClickedRow({ id }))
+        .send(ExplorerMessage.PressedTreeKey({ key: "f", shift: false, mod: false }))
+        .emitted(ExplorerEvents.ToggledFavorite({ target }))
         .send(ExplorerMessage.PressedTreeKey({ key: "Enter", shift: false, mod: false }))
         .emitted(ExplorerEvents.RequestedOpenObject({ target, view: "data", where: "" }))
         .send(ExplorerMessage.PressedTreeKey({ key: "Enter", shift: true, mod: false }))

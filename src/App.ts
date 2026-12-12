@@ -29,6 +29,11 @@ import {
   WorkspaceTab
 } from "./domain/Workspace.ts"
 import { ConnectionEditor } from "./features/connections/ConnectionEditor.ts"
+import { Layouts, TableLayouts, layoutKey, emptyLayouts } from "#domain/Layout"
+import { nodeId } from "./features/explorer/tree.ts"
+import { ObjectTarget } from "#domain/Workspace"
+import { QueryLibrary, LibraryRequest } from "./features/library/QueryLibrary.ts"
+import { Libraries, Library, SavedQuery, emptyLibrary } from "./domain/Library.ts"
 import { SqlConsole } from "./features/console/SqlConsole.ts"
 import { NewConsoleRequest, OpenObjectRequest } from "./features/events.ts"
 import { Explorer } from "./features/explorer/Explorer.ts"
@@ -77,6 +82,13 @@ export type Shortcut = typeof Shortcut.Type
 const Running = Schema.Struct({ queryId: Schema.String, label: Schema.String, elapsedMs: Schema.Number })
 
 export const AppMessage = UiSchema.TaggedEnum({
+  ChangedLayouts: { connectionId: Schema.String, key: Schema.String, layouts: TableLayouts },
+  ToggledFavorite: { target: ObjectTarget },
+  RequestedLibrary: { request: LibraryRequest },
+  ChangedLibrary: { library: Library, saved: Schema.NullOr(SavedQuery), tabId: Schema.String },
+  OpenedQuery: { query: SavedQuery, connectionId: Schema.String, database: Schema.String },
+  ClosedLibrary: {},
+  RetrySave: {}, SavedWorkspace: {}, FailedWorkspace: {},
   NeededWorkspace: {},
   /** `projectIds`: the projects that exist, to forget the workspaces of deleted ones (empty when unknown). */
   CompletedLoadWorkspace: { state: Schema.NullOr(WorkspaceStateSchema), projectIds: Schema.Array(Schema.String) },
@@ -95,6 +107,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   PressedShortcut: { shortcut: Shortcut },
   PressedTabNumber: { index: Schema.Number },
   ClickedToggleSidebar: {},
+  ClickedToggleQueries: {},
   PressedSidebarResizer: { x: Schema.Number },
   MovedSidebarResizer: { x: Schema.Number },
   ReleasedSidebarResizer: {},
@@ -134,6 +147,12 @@ const Editor = Schema.Struct({
 })
 
 export const AppModel = Schema.Struct({
+  layouts: Layouts,
+  favorites: Schema.Array(ObjectTarget),
+  deletingConnections: Schema.Array(Schema.String),
+  libraries: Libraries,
+  libraryRequest: Schema.NullOr(LibraryRequest),
+  saveFailed: Schema.Boolean,
   loaded: Schema.Boolean,
   /** The project whose connections and tabs are shown. */
   activeProjectId: Schema.String,
@@ -144,6 +163,7 @@ export const AppModel = Schema.Struct({
   projectWorkspaces: Schema.Record(Schema.String, ProjectWorkspace),
   sidebarWidth: Schema.Number,
   sidebarVisible: Schema.Boolean,
+  queriesVisible: Schema.Boolean,
   resizing: Schema.NullOr(Schema.Struct({ startX: Schema.Number, startWidth: Schema.Number })),
   theme: Theme,
   systemDark: Schema.Boolean,
@@ -179,17 +199,18 @@ export class LoadWorkspace extends Command.Service<LoadWorkspace>()("app/LoadWor
 
 /** Saves the workspace after it holds still for half a second (`switch` cancels the waiting save). */
 export class SaveWorkspace extends Command.Service<SaveWorkspace>()("app/SaveWorkspace", {
-  args: { state: WorkspaceStateSchema },
+  args: { state: WorkspaceStateSchema, immediate: Schema.optionalKey(Schema.Boolean) },
+  success: AppMessage,
   mode: "switch"
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const backend = yield* Backend
     const encode = Schema.encodeEffect(WorkspaceStateSchema)
-    return ({ state }) =>
-      Effect.sleep("500 millis").pipe(
+    return ({ state, immediate }) =>
+      (immediate ? Effect.void : Effect.sleep("500 millis")).pipe(
         Effect.andThen(encode(state)),
         Effect.flatMap((encoded) => backend.saveWorkspace(encoded)),
-        Effect.ignore
+        Effect.match({ onFailure: () => AppMessage.FailedWorkspace(), onSuccess: () => AppMessage.SavedWorkspace() })
       )
   }))
 }
@@ -223,12 +244,23 @@ const releaseTab = (model: AppModel, id: string) => {
     : []
 }
 
+const favoriteId = (target: ObjectTarget) => nodeId({ _tag: "Object", target })
+const forgetConnections = (model: AppModel, ids: readonly string[]): AppModel => ({
+  ...model,
+  layouts: Object.fromEntries(Object.entries(model.layouts).filter(([id]) => !ids.includes(id))),
+  favorites: model.favorites.filter(t => !ids.includes(t.connectionId))
+})
+
 const snapshot = (model: AppModel): WorkspaceState => ({
   version: 2,
+  layouts: model.layouts,
+  favorites: model.favorites,
+  libraries: model.libraries,
   activeProjectId: model.activeProjectId,
   theme: model.theme,
   sidebarWidth: model.sidebarWidth,
   sidebarVisible: model.sidebarVisible,
+  queriesVisible: model.queriesVisible,
   projects: allWorkspaces(model)
 })
 
@@ -239,7 +271,7 @@ const snapshot = (model: AppModel): WorkspaceState => ({
 const switchedTo = (model: AppModel, projectId: string): AppModel => {
   const next = switchProject(model, projectId)
   const open = new Set(next.tabs.map((tab) => tab.id))
-  return { ...next, running: Object.fromEntries(Object.entries(next.running).filter(([id]) => open.has(id))) }
+  return { ...next, libraryRequest: null, running: Object.fromEntries(Object.entries(next.running).filter(([id]) => open.has(id))) }
 }
 
 const resolvedTheme = (model: AppModel): "light" | "dark" =>
@@ -263,6 +295,7 @@ const AppDef = Html.component({
 })
 
 /** Saves the workspace as the steps before it left it: `$.combine(() => next, persist)`. */
+const persistNow = AppDef.update(($) => $.run(SaveWorkspace.make({ state: snapshot($.model), immediate: true })))
 const persist = AppDef.update(($) => $.run(SaveWorkspace.make({ state: snapshot($.model) })))
 
 /** The connection a new console starts on: the active tab's, else the first expanded one. */
@@ -308,6 +341,10 @@ const openEditor = (model: AppModel, connectionId: string | null): AppModel => (
 export const AppNoDeps = AppDef.make({
   init: ($) =>
     $.set({
+      layouts: {},
+      favorites: [], deletingConnections: [],
+      libraries: {}, libraryRequest: null,
+      saveFailed: false,
       loaded: false,
       activeProjectId: DEFAULT_PROJECT_ID,
       tabs: [],
@@ -315,6 +352,7 @@ export const AppNoDeps = AppDef.make({
       projectWorkspaces: {},
       sidebarWidth: defaultSidebarWidth,
       sidebarVisible: true,
+      queriesVisible: false,
       resizing: null,
       theme: "system" as const,
       systemDark: false,
@@ -329,8 +367,34 @@ export const AppNoDeps = AppDef.make({
       tabEpochs: {}
     }),
   update: {
-    // From the `loadWorkspace` subscription, not `init`: a hot reload keeps the Model but
-    // doesn't rerun `init`'s Commands, so a load it interrupted would never finish.
+    SavedWorkspace: $ => $.evolve({ saveFailed: false }),
+    FailedWorkspace: $ => $.evolve({ saveFailed: true }),
+    RetrySave: persistNow,
+    ChangedLayouts: ($, { connectionId, key, layouts }) => $.combine(() => ({
+      ...$.model, layouts: {
+        ...$.model.layouts, [connectionId]: { ...$.model.layouts[connectionId], [key]: layouts }
+      }
+    }), persist),
+    ToggledFavorite: ($, { target }) => $.combine(() => {
+      const rest = $.model.favorites.filter(t => favoriteId(t) !== favoriteId(target))
+      return { ...$.model, favorites: rest.length === $.model.favorites.length ? [...rest, target] : rest }
+    }, persistNow),
+    RequestedLibrary: ($, { request }) => $.evolve({ libraryRequest: request }),
+    ClosedLibrary: $ => $.evolve({ libraryRequest: null }),
+    ChangedLibrary: ($, { library, tabId, saved }) => $.combine(() => ({
+      ...$.model, libraryRequest: null,
+      libraries: { ...$.model.libraries, [$.model.activeProjectId]: library },
+      tabs: $.model.tabs.map(tab => {
+        if (tab._tag !== "Console") return tab
+        if (tab.id === tabId && saved) return { ...tab, queryId: saved.id, title: saved.name, sql: saved.sql }
+        const linked = library.queries.find(q => q.id === tab.queryId)
+        return linked ? { ...tab, title: linked.name } : tab
+      })
+    }), persistNow),
+    OpenedQuery: ($, { query, connectionId, database }) => $.combine(() => openTab(
+      { ...$.model, libraryRequest: null },
+      { ...consoleTab(nextConsoleNumber(allTabs($.model)), connectionId, database, query.sql), queryId: query.id, title: query.name }
+    ), persist),
     NeededWorkspace: ($) => $.model.loaded ? $.model : $.run(LoadWorkspace.make()),
     CompletedLoadWorkspace: ($, { projectIds, state }) => {
       if (state === null) {
@@ -340,6 +404,9 @@ export const AppNoDeps = AppDef.make({
       return $.set(reconcileProjects({
         ...$.model,
         loaded: true,
+        layouts: state.layouts ?? {},
+        favorites: state.favorites ?? [],
+        libraries: Object.fromEntries(Object.entries(state.libraries ?? {}).filter(([id]) => !projectIds.length || projectIds.includes(id))),
         activeProjectId: state.activeProjectId,
         tabs: active.tabs,
         activeTabId: active.activeTabId,
@@ -347,6 +414,7 @@ export const AppNoDeps = AppDef.make({
         projectWorkspaces: others,
         sidebarWidth: Math.min(maxSidebarWidth, Math.max(minSidebarWidth, state.sidebarWidth)),
         sidebarVisible: state.sidebarVisible,
+        queriesVisible: state.queriesVisible ?? false,
         theme: state.theme
       }, projectIds))
     },
@@ -354,7 +422,9 @@ export const AppNoDeps = AppDef.make({
       projectId === $.model.activeProjectId ? $.model : $.combine(() => switchedTo($.model, projectId), persist),
     RequestedNewProjectSwitcher: ($) => $.set(openProjectEditor($.model, null)),
     RequestedEditProjectSwitcher: ($) => $.set(openProjectEditor($.model, $.model.activeProjectId)),
-    RequestedDeleteProjectSwitcher: ($) => $.set(openDeleteProject($.model)),
+    RequestedDeleteProjectSwitcher: ($) => $.set(openDeleteProject({
+      ...$.model, deletingConnections: connectionsOf($.queries, $.model.activeProjectId).map(c => c.id)
+    })),
     // A new project becomes the active one.
     SavedProjectEditor: ($, { created, projectId }) => {
       const closed = { ...$.model, projectEditor: { ...$.model.projectEditor, open: false } }
@@ -370,10 +440,11 @@ export const AppNoDeps = AppDef.make({
       const remaining = AsyncResult.isSuccess($.queries.projects) ? $.queries.projects.value.filter((p) => p.id !== projectId) : []
       const fallback = remaining[0]?.id ?? DEFAULT_PROJECT_ID
       return $.combine(() => {
-        const next = dropProject(closed, projectId, fallback)
+        const { [projectId]: _removed, ...libraries } = closed.libraries
+        const next = dropProject({ ...forgetConnections(closed, closed.deletingConnections), libraries }, projectId, fallback)
         const open = new Set(next.tabs.map((tab) => tab.id))
         return { ...next, running: Object.fromEntries(Object.entries(next.running).filter(([id]) => open.has(id))) }
-      }, persist)
+      }, persistNow)
     },
     RequestedCloseDeleteProjectDialog: ($) => $.evolve({ deletingProject: { ...$.model.deletingProject, open: false } }),
     ChangedSystemTheme: ($, { dark }) => $.evolve({ systemDark: dark }),
@@ -406,6 +477,7 @@ export const AppNoDeps = AppDef.make({
       return tab === undefined ? $.model : $.combine(() => ({ ...$.model, activeTabId: tab.id }), persist)
     },
     ClickedToggleSidebar: ($) => $.combine(() => ({ ...$.model, sidebarVisible: !$.model.sidebarVisible }), persist),
+    ClickedToggleQueries: ($) => $.combine(() => ({ ...$.model, queriesVisible: !$.model.queriesVisible }), persist),
     PressedSidebarResizer: ($, { x }) => $.evolve({ resizing: { startX: x, startWidth: $.model.sidebarWidth } }),
     MovedSidebarResizer: ($, { x }) =>
       $.model.resizing === null ? $.model : $.evolve({
@@ -425,7 +497,7 @@ export const AppNoDeps = AppDef.make({
     DisconnectedExplorer: ($, { connectionId }) =>
       $.combine(() => closeTabsWhere($.model, (tab) => tab.connectionId === connectionId), persist),
     DeletedConnectionExplorer: ($, { connectionId }) =>
-      $.combine(() => closeConnectionEverywhere($.model, connectionId), persist),
+      $.combine(() => closeConnectionEverywhere(forgetConnections($.model, [connectionId]), connectionId), persistNow),
     // The explorer expands a new connection itself; saving drops the profile's
     // sessions in the backend, so open tabs reconnect with the new settings.
     // A connection saved into another project takes its open tabs along.
@@ -470,6 +542,8 @@ export const AppNoDeps = AppDef.make({
     PickedPaletteAction: ($, { action }) => {
       const closed = { ...$.model, paletteOpen: false }
       switch (action._tag) {
+        case "SavedQuery":
+          return $.set({ ...closed, libraryRequest: { mode: "open", id: action.id, sql: "", tabId: "" } })
         case "OpenObject":
           return $.combine(() => openObject(closed, { target: action.target, view: action.view, where: "" }), persist)
         case "SwitchTab":
@@ -538,6 +612,8 @@ export const AppNoDeps = AppDef.make({
   view: (h, model) => {
     const connections = connectionsOf(h.queries)
     const projects = AsyncResult.isSuccess(h.queries.projects) ? h.queries.projects.value : []
+    const library = model.libraries[model.activeProjectId] ?? emptyLibrary
+    const profiles = connectionsOf(h.queries, model.activeProjectId)
     const activeProjectName = projects.find((p) => p.id === model.activeProjectId)?.name ?? "this project"
     const active = activeTab(model)
     const profileOf = (id: string) => connections.find((p) => p.id === id)
@@ -573,8 +649,9 @@ export const AppNoDeps = AppDef.make({
               ? Explorer(h, {
                 // One per project: its expanded nodes are a seed, read when it mounts.
                 key: `explorer:${model.activeProjectId}`,
-                props: { initialExpanded: model.expanded, projectId: model.activeProjectId, projectName: activeProjectName },
+                props: { favorites: model.favorites.map(favoriteId), initialExpanded: model.expanded, projectId: model.activeProjectId, projectName: activeProjectName },
                 onEmit: {
+                  ToggledFavorite: data => AppMessage.ToggledFavorite(data),
                   RequestedOpenObject: (request) => AppMessage.RequestedOpenObjectExplorer(request),
                   RequestedNewConsole: (request) => AppMessage.RequestedNewConsoleExplorer(request),
                   RequestedNewConnection: () => AppMessage.RequestedNewConnectionExplorer(),
@@ -598,22 +675,25 @@ export const AppNoDeps = AppDef.make({
               .on("pointercancel", AppMessage.ReleasedSidebarResizer())
           ),
           // Workspace
-          h.main.class("flex min-h-0 min-w-0 flex-col bg-bg").children(
+          h.main.class("@container relative grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[38px_minmax(0,1fr)] bg-bg").children(
             TabBar(h, {
               tabs: model.tabs,
               activeTabId: model.activeTabId,
               sidebarVisible: model.sidebarVisible,
+              queriesVisible: model.queriesVisible,
               running: model.running,
+              environmentOf: id => profileOf(id)?.environment?.label,
               colorOf: (id) => profileOf(id)?.color ?? null,
               onSelect: (id) => AppMessage.ClickedTab({ id }),
               onClose: (id) => AppMessage.ClickedCloseTab({ id }),
               onToggleSidebar: AppMessage.ClickedToggleSidebar(),
+              onToggleQueries: AppMessage.ClickedToggleQueries(),
               onNewConsole: AppMessage.ClickedNewConsole(),
               onOpenPalette: AppMessage.ClickedOpenPalette(),
               theme: model.theme,
               onPickTheme: (theme) => AppMessage.PickedTheme({ theme })
             }),
-            h.div.class("relative min-h-0 flex-1").children(
+            h.div.class("relative min-h-0 min-w-0").children(
               model.tabs.length === 0
                 ? Welcome(h, connections.filter((p) => p.projectId === model.activeProjectId).length)
                 : model.tabs.map((tab) => {
@@ -630,8 +710,14 @@ export const AppNoDeps = AppDef.make({
                         ? DataGrid(h, {
                           key: childKey,
                           fallback,
-                          props: { tab, active: isActive },
+                          props: {
+                            tab, active: isActive, profile: profileOf(tab.connectionId) ?? null,
+                            layouts: model.layouts[tab.connectionId]?.[layoutKey(tab)] ?? emptyLayouts
+                          },
                           onEmit: {
+                            ChangedLayouts: ({ layouts }) => AppMessage.ChangedLayouts({
+                              connectionId: tab.connectionId, key: layoutKey(tab), layouts
+                            }),
                             RequestedOpenObject: (request) => AppMessage.RequestedOpenObjectTab(request),
                             RequestedNewConsole: (request) => AppMessage.RequestedNewConsoleTab(request)
                           }
@@ -648,6 +734,9 @@ export const AppNoDeps = AppDef.make({
                           fallback,
                           props: { tab, active: isActive, elapsedMs: model.running[tab.id]?.elapsedMs ?? 0 },
                           onEmit: {
+                            RequestedSave: ({ sql, history }) => AppMessage.RequestedLibrary({
+                              request: { mode: "save", sql, id: history ? "" : tab.queryId ?? "", tabId: history ? "" : tab.id }
+                            }),
                             StartedQuery: ({ label, queryId }) => AppMessage.StartedQueryConsole({ tabId: tab.id, queryId, label }),
                             FinishedQuery: () => AppMessage.FinishedQueryConsole({ tabId: tab.id }),
                             ChangedTransaction: ({ status }) => AppMessage.ChangedTransactionConsole({ tabId: tab.id, status }),
@@ -656,8 +745,29 @@ export const AppNoDeps = AppDef.make({
                         })
                     )
                 })
-            )
+            ),
+            model.loaded && QueryLibrary(h, {
+              key: `library:${model.activeProjectId}:${model.libraryRequest ? "dialog" : "list"}`,
+              props: {
+                visible: model.queriesVisible, activeTabId: model.activeTabId,
+                consoles: model.tabs.filter(tab => tab._tag === "Console"),
+                project: model.activeProjectId, library, connections: profiles,
+                favorites: model.favorites.filter(t => profiles.some(p => p.id === t.connectionId)),
+                request: model.libraryRequest, target: consoleTarget(model, profiles) },
+              onEmit: {
+                RequestedHide: () => AppMessage.ClickedToggleQueries(),
+                SelectedConsole: ({ id }) => AppMessage.ClickedTab({ id }),
+                ToggledFavorite: data => AppMessage.ToggledFavorite(data),
+                RequestedOpenObject: data => AppMessage.RequestedOpenObjectExplorer(data),
+                Changed: data => AppMessage.ChangedLibrary(data),
+                Opened: data => AppMessage.OpenedQuery(data),
+                Closed: () => AppMessage.ClosedLibrary()
+              }
+            })
           ),
+          model.saveFailed && h.div.class("fixed inset-x-3 bottom-9 z-50 flex items-center justify-center gap-3 rounded-md border border-danger bg-bg-elevated-solid p-2 text-sm text-danger")
+            .attr("role", "alert").children("Couldn’t save workspace. Check disk space and folder permissions before closing DataDan.",
+              Button(h, { size: "sm" }).on("click", AppMessage.RetrySave()).children("Retry")),
           StatusBar(h, {
             profile: active === undefined ? null : profileOf(active.connectionId) ?? null,
             database: active?.database ?? null,
@@ -672,6 +782,7 @@ export const AppNoDeps = AppDef.make({
             key: "palette",
             props: {
               open: model.paletteOpen,
+              queries: library.queries,
               activeProjectId: model.activeProjectId,
               tabs: model.tabs,
               expanded: model.expanded,
@@ -712,6 +823,7 @@ export const AppNoDeps = AppDef.make({
             props: {
               open: model.deletingProject.open,
               project: projects.find((p) => p.id === model.deletingProject.projectId) ?? null,
+              queryCount: library.queries.length,
               connectionCount: connections.filter((c) => c.projectId === model.deletingProject.projectId).length
             },
             onEmit: {

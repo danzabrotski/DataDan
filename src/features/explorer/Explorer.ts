@@ -12,6 +12,7 @@ import { AsyncResult } from "effect/reactivity"
 import { Icon } from "../../components/Icon.ts"
 import { icons } from "../../components/icons.ts"
 import { Button, ColorDot, dialogPortalClass, EmptyState, ErrorState, IconButton, inputClass, Kbd, popupClass, Spinner, topLayer } from "../../components/ui.ts"
+import { ObjectTarget } from "#domain/Workspace"
 import { isRelation } from "../../domain/Catalog.ts"
 import type { ConnectionProfile } from "../../domain/Connection.ts"
 import { dialectFor } from "../../drivers/dialects.ts"
@@ -49,6 +50,7 @@ export const ExplorerMessage = UiSchema.TaggedEnum({
 export type ExplorerMessage = typeof ExplorerMessage.Type
 
 export const ExplorerEvents = UiSchema.TaggedEnum({
+  ToggledFavorite: { target: ObjectTarget },
   RequestedOpenObject: OpenObjectRequest,
   RequestedNewConsole: NewConsoleRequest,
   RequestedNewConnection: {},
@@ -75,6 +77,7 @@ export const ExplorerModel = Schema.Struct({
 export type ExplorerModel = typeof ExplorerModel.Type
 
 export const ExplorerProps = Schema.Struct({
+  favorites: Schema.optionalKey(Schema.Array(Schema.String)),
   initialExpanded: Schema.Array(Schema.String),
   /** Only this project's connections are shown. */
   projectId: Schema.String,
@@ -410,7 +413,7 @@ const TreeRowView = ExplorerDef.fragment((h, row: TreeRow, active: boolean, domI
       row.color !== null && ColorDot(h, row.color, 7),
       h.span.class("min-w-0 flex-1 truncate", row.ref?._tag === "Connection" && "font-medium").children(row.label),
       row.readOnly && h.span.class("text-fg-subtle").attr("aria-label", "read-only").children(Icon(h, icons.readOnly, { size: 12 })),
-      row.detail !== null && h.span.class("shrink-0 font-mono text-2xs text-fg-subtle tabular").children(row.detail)
+      row.detail !== null && h.span.class("max-w-[45%] truncate font-mono text-2xs text-fg-subtle tabular").attr("title", row.detail).children(row.detail)
     )
 })
 
@@ -501,6 +504,8 @@ export const ExplorerNoDeps = ExplorerDef.make({
       const moveTo = (row: TreeRow | undefined) =>
         row === undefined ? $.model : $.evolve({ activeId: row.id }).run(scrollToActive)
       switch (key) {
+        case "f":
+          return current?.ref?._tag === "Object" ? $.emit(ExplorerEvents.ToggledFavorite({ target: current.ref.target })) : $.model
         case "ArrowDown":
           return moveTo(rows[Math.min(rows.length - 1, index + 1)])
         case "ArrowUp":
@@ -575,6 +580,8 @@ export const ExplorerNoDeps = ExplorerDef.make({
       const ref = $.model.contextId === null ? null : parseNodeId($.model.contextId)
       if (ref === null) return closed
       switch (value) {
+        case "favorite":
+          return ref._tag === "Object" ? $.set(closed).emit(ExplorerEvents.ToggledFavorite({ target: ref.target })) : closed
         case "openData":
         case "openStructure": {
           const event = openObject(ref, value === "openData" ? "data" : "structure")
@@ -647,7 +654,11 @@ export const ExplorerNoDeps = ExplorerDef.make({
   view: (h, model) => {
     const rows = rowsOf(model, h.queries, h.props.projectId)
     const contextRef = model.contextId === null ? null : parseNodeId(model.contextId)
-    const menu = menuFor(contextRef)
+    const menu: MenuEntry[] = [...menuFor(contextRef)]
+    if (contextRef?._tag === "Object") menu.push({
+      value: "favorite", separatorBefore: true,
+      label: h.props.favorites?.includes(nodeId(contextRef)) ? "Remove from Favorites (F)" : "Add to Favorites (F)"
+    })
     const treeId = h.id("tree")
     const rowDomId = (id: string) => h.id("row", id)
     const activeVisible = rows.some((r) => r.id === model.activeId)
@@ -725,7 +736,7 @@ export const ExplorerNoDeps = ExplorerDef.make({
                       .on("focus", ExplorerMessage.FocusedTree())
                       .on("keydown", ({ key, meta, ctrl, shift }) =>
                         ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End", "Enter", "Delete", "Backspace"].includes(key) ||
-                          (key === "r" && (meta || ctrl))
+                          (key === "f" && !meta && !ctrl) || (key === "r" && (meta || ctrl))
                           ? ExplorerMessage.PressedTreeKey({ key, shift, mod: meta || ctrl })
                           : undefined, { preventDefault: true })
                   ).children(rows.map((row) => TreeRowView(h, row, row.id === model.activeId, rowDomId(row.id)))),

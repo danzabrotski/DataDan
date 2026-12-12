@@ -11,7 +11,7 @@ import { ListConnections, OpenSession } from "../../queries/Connections.ts"
 import { CountRows, FetchRows } from "../../queries/Rows.ts"
 import { Backend } from "../../services/Backend.ts"
 import { makeMemoryBackend } from "../../services/BackendMemory.ts"
-import { demoTables } from "../../services/demoData.ts"
+import { demoProfiles, demoTables } from "../../services/demoData.ts"
 import { Clipboard, FileDialogs } from "../../services/Platform.ts"
 import { ApplyEdits, CopyRows, DataGridNoDeps, ExportRows, ReadPaste } from "./DataGrid.ts"
 
@@ -42,7 +42,7 @@ const DataGridTest = DataGridNoDeps.pipe(Component.provide(Layer.mergeAll(
 const HostMessage = UiSchema.TaggedEnum({ RequestedSomething: {} })
 
 /** The grid on a tab, under a ToastProvider, as in the app. */
-const hostFor = (gridTab: typeof tab | typeof viewTab) =>
+const hostFor = (gridTab: typeof tab | typeof viewTab, production = false) =>
   Html.component({ name: "Host", model: Schema.Null, message: HostMessage }).make({
     init: () => null,
     update: { RequestedSomething: ($) => $.model },
@@ -50,8 +50,10 @@ const hostFor = (gridTab: typeof tab | typeof viewTab) =>
       ToastProvider(h, {
         view: () =>
           DataGridTest(h, {
-            props: { tab: gridTab, active: true },
-            onEmit: { RequestedOpenObject: () => HostMessage.RequestedSomething(), RequestedNewConsole: () => HostMessage.RequestedSomething() }
+            props: { tab: gridTab, active: true, ...(production && {
+              profile: { ...demoProfiles[0]!, environment: { label: "Production", confirmEdits: true, confirmSql: false } }
+            }) },
+            onEmit: { ChangedLayouts: () => HostMessage.RequestedSomething(), RequestedOpenObject: () => HostMessage.RequestedSomething(), RequestedNewConsole: () => HostMessage.RequestedSomething() }
           })
       })
   })
@@ -69,7 +71,7 @@ describe("DataGrid as a Play", () => {
     const memory = makeMemoryBackend()
     const copied: Array<string> = []
     return Effect.gen(function*() {
-      const play = yield* HtmlPlay.make(Host, {})
+      const play = yield* HtmlPlay.make(hostFor(tab, true), {})
       // Page and count fetches are debounced on the clock.
       yield* TestClock.adjust("500 millis")
       yield* play.expect(Locator.text("500 rows")).toExist()
@@ -90,6 +92,11 @@ describe("DataGrid as a Play", () => {
 
       yield* play.click(HtmlLocator.role("button", { name: "Review SQL…" }))
       yield* play.expect(Locator.text("UPDATE public.users SET name = 'Barbara Liskov' WHERE id = '7';")).toExist()
+      yield* play.click(HtmlLocator.role("button", { name: "Cancel" }))
+      assert.isEmpty(memory.state.appliedEdits)
+      yield* play.expect(Locator.text("1 staged change")).toExist()
+      yield* play.click(HtmlLocator.role("button", { name: "Review SQL…" }))
+      yield* play.change(HtmlLocator.role("checkbox"), { checked: true })
       yield* play.click(HtmlLocator.role("button", { name: "Commit" }))
       yield* play.expect(Locator.text("1 staged change")).toBeAbsent()
       assert.deepStrictEqual(memory.state.appliedEdits, [[

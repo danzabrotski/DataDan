@@ -211,9 +211,24 @@ pub(crate) mod tests {
             user: "postgres".into(),
             ssl: SslSettings { mode: SslMode::Prefer, ca_cert_path: None },
             connect_timeout_sec: 10,
+            environment: None,
             read_only: false,
             transport: Transport::Direct,
         }
+    }
+
+    #[test]
+    fn production_settings_survive_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut profile = input("prod");
+        profile.environment = Some(crate::model::Environment {
+            label: "Production".into(),
+            confirm_sql: true,
+            confirm_edits: false,
+        });
+        ProfileStore::new(dir.path()).upsert(profile.clone()).unwrap();
+        let reopened = ProfileStore::new(dir.path()).list().unwrap();
+        assert_eq!(reopened[0].profile.environment, profile.environment);
     }
 
     #[test]

@@ -9,9 +9,9 @@
  * can be edited with staged, previewed, atomic commits.
  */
 import { Calendar, ContextMenu, Dialog, Menu, Popover, SortableList, ToastProvider, VirtualGrid } from "effect/ui/kit"
-import { Command, Component, Mount, UiSchema } from "effect/ui"
+import { Command, Component, Mount, Subscription, UiSchema } from "effect/ui"
 import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html"
-import { DateTime, Effect, Layer, Option, Schema } from "effect"
+import { DateTime, Effect, Equal, Layer, Option, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Icon } from "../../components/Icon.ts"
 import { icons } from "../../components/icons.ts"
@@ -19,10 +19,12 @@ import { Button, dialogPortalClass, EmptyState, ErrorState, formatCount, IconBut
 import type { ColumnInfo, ObjectDetails } from "../../domain/Catalog.ts"
 import { ErrorKind } from "../../domain/Errors.ts"
 import { Cell as CellSchema, ExportFormat, Row as RowSchema } from "../../domain/Result.ts"
+import { Layout, NamedView, TableLayouts, captureLayout, defaults, initialLayout, reconcileLayout } from "#domain/Layout"
 import { DataTab } from "../../domain/Workspace.ts"
 import type { RelationQuery } from "../../drivers/Dialect.ts"
 import { dialectFor } from "../../drivers/dialects.ts"
 import { GetObjectDetails } from "../../queries/Catalog.ts"
+import { ConnectionProfile, production } from "#domain/Connection"
 import { ListConnections, OpenSession } from "../../queries/Connections.ts"
 import { CountRows, FetchRows } from "../../queries/Rows.ts"
 import { Backend } from "../../services/Backend.ts"
@@ -80,7 +82,6 @@ import {
 // Schemas
 // ---------------------------------------------------------------------------
 
-const SortKey = Schema.Struct({ column: Schema.String, direction: Schema.Literals(["asc", "desc"]) })
 const Position = Schema.Struct({ row: Schema.Number, col: Schema.Number })
 const RowRangeSchema = Schema.Struct({ top: Schema.Number, bottom: Schema.Number })
 const SelectionSchema = Schema.Struct({ anchor: Position, focus: Position, rows: Schema.Boolean, extra: Schema.Array(RowRangeSchema) })
@@ -104,6 +105,11 @@ const ContextTarget = Schema.Union([
 ])
 
 export const DataGridMessage = UiSchema.TaggedEnum({
+  LoadedColumns: { names: Schema.Array(Schema.String) },
+  PublishLayouts: {},
+  OpenViews: {}, CloseViews: {},
+  NamedView: { name: Schema.String }, RenameView: { name: Schema.String },
+  SaveView: {}, DeleteView: { name: Schema.String }, ApplyView: { layout: Layout },
   ClickedRefresh: {},
   UpdatedWhere: { value: Schema.String },
   PressedWhereKey: { key: Schema.String },
@@ -139,6 +145,7 @@ export const DataGridMessage = UiSchema.TaggedEnum({
   ClickedDiscardChanges: {},
   ClickedReviewChanges: {},
   RequestedCloseReview: {},
+  AcknowledgedProduction: { checked: Schema.Boolean },
   ClickedCommit: {},
   SucceededApplyEdits: { count: Schema.Number },
   FailedApplyEdits: Problem.fields,
@@ -183,21 +190,19 @@ export const DataGridMessage = UiSchema.TaggedEnum({
 export type DataGridMessage = typeof DataGridMessage.Type
 
 export const DataGridEvents = UiSchema.TaggedEnum({
+  ChangedLayouts: { layouts: TableLayouts },
   RequestedOpenObject: OpenObjectRequest,
   RequestedNewConsole: NewConsoleRequest
 })
 
 const DataGridModel = Schema.Struct({
   revision: Schema.Number,
-  sort: Schema.Array(SortKey),
-  quickFilters: Schema.Record(Schema.String, Schema.String),
-  showFilters: Schema.Boolean,
+  ...Layout.fields,
+  views: Schema.Array(NamedView),
+  viewsOpen: Schema.Boolean,
+  viewName: Schema.String,
+  renaming: Schema.String,
   whereDraft: Schema.String,
-  where: Schema.String,
-  order: Schema.Array(Schema.String),
-  hidden: Schema.Array(Schema.String),
-  pinned: Schema.Array(Schema.String),
-  widths: Schema.Record(Schema.String, Schema.Number),
   resizing: Schema.NullOr(Schema.Struct({ column: Schema.String, startX: Schema.Number, startWidth: Schema.Number })),
   visible: Schema.Struct({ first: Schema.Number, last: Schema.Number }),
   windowStart: Schema.Number,
@@ -238,6 +243,7 @@ const DataGridModel = Schema.Struct({
   exportOpen: Schema.Boolean,
   contextOpen: Schema.Boolean,
   contextTarget: Schema.NullOr(ContextTarget),
+  productionAcknowledged: Schema.Boolean,
   reviewOpen: Schema.Boolean,
   applyError: Schema.NullOr(Problem),
   /**
@@ -250,7 +256,7 @@ const DataGridModel = Schema.Struct({
 type DataGridModel = typeof DataGridModel.Type
 type GridSelection = NonNullable<DataGridModel["selection"]>
 
-const DataGridProps = Schema.Struct({ tab: DataTab, active: Schema.Boolean })
+const DataGridProps = Schema.Struct({ tab: DataTab, active: Schema.Boolean, layouts: Schema.optionalKey(TableLayouts), profile: Schema.optionalKey(Schema.NullOr(ConnectionProfile)) })
 type DataGridProps = typeof DataGridProps.Type
 
 // ---------------------------------------------------------------------------
@@ -419,8 +425,8 @@ const relationQuery = (props: DataGridProps, model: DataGridModel, details: Obje
   const dialect = dialectFor("postgres")
   return {
     table: { schema: props.tab.schema, name: props.tab.name },
-    sort: model.sort,
-    filters: Object.entries(model.quickFilters).flatMap(([column, value]) => dialect.parseQuickFilter(column, value) ?? []),
+    sort: model.sort.filter(key => details.columns.some(c => c.name === key.column)),
+    filters: Object.entries(model.quickFilters).filter(([key]) => details.columns.some(c => c.name === key)).flatMap(([column, value]) => dialect.parseQuickFilter(column, value) ?? []),
     where: model.where,
     stableOrder: details.primaryKey
   }
@@ -440,6 +446,8 @@ const DataGridDef = Html.component({
     session: { query: OpenSession, args: ({ props }) => ({ connectionId: props.tab.connectionId, database: props.tab.database }) },
     details: {
       query: GetObjectDetails,
+      onChange: result => AsyncResult.isSuccess(result)
+        ? DataGridMessage.LoadedColumns({ names: result.value.columns.map(c => c.name) }) : undefined,
       args: ({ model, props, queries }) => {
         const session = sessionOf(queries)
         return session === null ? undefined : {
@@ -1247,6 +1255,38 @@ const Viewer = DataGridDef.fragment((h, model: DataGridModel, frame: Frame) => {
   )
 })
 
+const layoutsOf = (model: DataGridModel): TableLayouts => ({ current: captureLayout(model), views: model.views })
+
+const ViewsDialog = DataGridDef.fragment((h, model: DataGridModel) =>
+  Dialog(h, {
+    key: "views", props: { open: model.viewsOpen },
+    onEmit: { RequestedOpen: () => undefined, RequestedClose: () => DataGridMessage.CloseViews(), Settled: () => undefined },
+    view: d => h.div.class("contents").children(d.portal(h.div.class(dialogPortalClass))?.children(
+      d.backdrop(h.div.class("fixed inset-0 bg-scrim")),
+      d.viewport(h.div.class("fixed inset-0 grid place-items-center p-6")).children(
+        d.popup(h.div.class("flex max-h-[80vh] w-full max-w-md flex-col gap-3 rounded-xl border border-border bg-bg-elevated-solid p-5 shadow-pop")).children(
+          d.title(h.h2.class("text-base font-semibold")).children("Table views"),
+          d.description(h.p.class("text-xs text-fg-muted")).children("Save columns, sorting and applied filters for " + h.props.tab.name + "."),
+          h.form.class("flex gap-2").on("submit", DataGridMessage.SaveView()).children(
+            h.input.class(inputClass).attrs({ placeholder: "View name", "aria-label": "View name" }).value(model.viewName)
+              .on("input", ({ value }) => DataGridMessage.NamedView({ name: value })),
+            Button(h, { variant: "primary" }).attr("type", "submit").disabled(!model.viewName.trim() ||
+              model.views.some(v => v.name === model.viewName.trim() && v.name !== model.renaming))
+              .children(model.renaming ? "Rename" : "Save current")),
+          h.div.class("overflow-y-auto").children(model.views.map(v =>
+            h.div.key(v.name).class("flex items-center gap-1 border-t border-border py-1 text-sm").children(
+              h.button.class("flex-1 truncate text-left hover:text-accent").on("click", DataGridMessage.ApplyView({ layout: v.layout })).children(v.name),
+              IconButton(h, { icon: "edit", label: "Rename " + v.name }).on("click", DataGridMessage.RenameView({ name: v.name })),
+              IconButton(h, { icon: "delete", label: "Delete " + v.name }).on("click", DataGridMessage.DeleteView({ name: v.name }))))),
+          h.div.class("flex justify-between").children(
+            Button(h, { variant: "ghost" }).on("click", DataGridMessage.ApplyView({ layout: defaults })).children("Reset layout"),
+            d.close(Button(h)).children("Done"))
+        )
+      )
+    ))
+  })
+)
+
 const ReviewDialog = DataGridDef.fragment((h, model: DataGridModel, statements: ReadonlyArray<{ sql: string }>) =>
   Dialog(h, {
     key: "review",
@@ -1276,9 +1316,16 @@ const ReviewDialog = DataGridDef.fragment((h, model: DataGridModel, statements: 
             ),
             model.applyError !== null &&
               h.div.class("mx-5 mb-3 rounded-md border border-danger/30 bg-danger-soft").children(ErrorState(h, { error: model.applyError, compact: true })),
+            production(h.props.profile ?? undefined)?.confirmEdits && h.label.class("flex items-center gap-2 px-5 py-3 text-sm text-danger").children(
+              h.input.attr("type", "checkbox").checked(model.productionAcknowledged)
+                .on("change", ({ checked }) => DataGridMessage.AcknowledgedProduction({ checked })),
+              `Commit to Production · ${h.props.profile?.name} / ${h.props.tab.database}`
+            ),
             h.div.class("flex justify-end gap-2 border-t border-border bg-bg-subtle px-5 py-3").children(
               dialog.close(Button(h, { variant: "ghost" })).children("Cancel"),
-              Button(h, { variant: "primary" }).disabled(h.isRunning(ApplyEdits)).on("click", DataGridMessage.ClickedCommit())
+              Button(h, { variant: "primary" }).disabled(h.isRunning(ApplyEdits) ||
+                (!!production(h.props.profile ?? undefined)?.confirmEdits && !model.productionAcknowledged))
+                .on("click", DataGridMessage.ClickedCommit())
                 .children(h.isRunning(ApplyEdits) ? "Committing…" : "Commit")
             )
           )
@@ -1664,18 +1711,15 @@ const isModClick = ({ ctrl, meta }: { readonly ctrl: boolean; readonly meta: boo
 // Component
 // ---------------------------------------------------------------------------
 
+const gridSeed = ({ current, views }: TableLayouts) => ({ ...current, whereDraft: current.where, views })
+
 export const DataGridNoDeps = DataGridDef.make({
   init: ({ props }) => ({
     revision: 0,
-    sort: [],
-    quickFilters: {},
-    showFilters: false,
-    whereDraft: props.tab.initialWhere,
-    where: props.tab.initialWhere,
-    order: [],
-    hidden: [],
-    pinned: [],
-    widths: {},
+    ...gridSeed(initialLayout(props.tab, props.layouts)),
+    viewsOpen: false,
+    viewName: "",
+    renaming: "",
     resizing: null,
     visible: { first: 0, last: 40 },
     windowStart: 0,
@@ -1690,11 +1734,35 @@ export const DataGridNoDeps = DataGridDef.make({
     exportOpen: false,
     contextOpen: false,
     contextTarget: null,
+    productionAcknowledged: false,
     reviewOpen: false,
     applyError: null,
     rowForm: null
   }),
   update: {
+    LoadedColumns: ($, { names }) => $.evolve({
+      ...reconcileLayout($.model, names),
+      views: $.model.views.map(view => ({ ...view, layout: reconcileLayout(view.layout, names) }))
+    }),
+    PublishLayouts: $ => $.emit(DataGridEvents.ChangedLayouts({ layouts: layoutsOf($.model) })),
+    OpenViews: $ => $.evolve({ viewsOpen: true, viewName: "", renaming: "" }),
+    CloseViews: $ => $.evolve({ viewsOpen: false }),
+    NamedView: ($, { name }) => $.evolve({ viewName: name }),
+    RenameView: ($, { name }) => $.evolve({ viewName: name, renaming: name }),
+    SaveView: $ => {
+      const { views, viewName, renaming } = $.model
+      const name = viewName.trim()
+      if (!name || views.some(v => v.name === name && name !== renaming)) return $.model
+      return $.evolve({
+        views: renaming ? views.map(v => v.name === renaming ? { ...v, name } : v)
+          : [...views, { name, layout: captureLayout($.model) }],
+        viewName: "", renaming: ""
+      })
+    },
+    DeleteView: ($, { name }) => $.evolve({ views: $.model.views.filter(v => v.name !== name), viewName: "", renaming: "" }),
+    ApplyView: ($, { layout }) => $.set({
+      ...resetView($.model), ...layout, whereDraft: layout.where, viewsOpen: false, viewerOpen: false
+    }),
     ClickedRefresh: ($) => $.evolve({ revision: $.model.revision + 1 }),
     UpdatedWhere: ($, { value }) => $.evolve({ whereDraft: value }),
     PressedWhereKey: ($, { key }) =>
@@ -1924,12 +1992,14 @@ export const DataGridNoDeps = DataGridDef.make({
       const model = frame === null ? $.model : stageRowForm(commitEdit($.model, frame), frame, true)
       return $.set({ ...model, reviewOpen: true, applyError: null })
     },
-    RequestedCloseReview: ($) => $.evolve({ reviewOpen: false }),
+    AcknowledgedProduction: ($, { checked }) => $.evolve({ productionAcknowledged: checked }),
+    RequestedCloseReview: ($) => $.evolve({ reviewOpen: false, productionAcknowledged: false }),
     ClickedCommit: ($) => {
       const session = sessionOf($.queries)
-      if (session === null) return $.model
+      if (session === null || session.readOnly || $.props.profile === null || $.props.profile?.readOnly ||
+          (production($.props.profile)?.confirmEdits && !$.model.productionAcknowledged)) return $.model
       const statements = stagedStatements($.model.staged, dialectFor("postgres"), { schema: $.props.tab.schema, name: $.props.tab.name })
-      return statements.length === 0 ? $.evolve({ reviewOpen: false }) : $.evolve({ applyError: null }).run(ApplyEdits.make({ sessionId: session.sessionId, statements }))
+      return statements.length === 0 ? $.evolve({ reviewOpen: false }) : $.evolve({ applyError: null, productionAcknowledged: false }).run(ApplyEdits.make({ sessionId: session.sessionId, statements }))
     },
     SucceededApplyEdits: ($, { count }) =>
       $.evolve({
@@ -2152,6 +2222,8 @@ export const DataGridNoDeps = DataGridDef.make({
   },
   // One document keydown listener per instance: ⌘R refreshes, ⌘S reviews staged changes.
   subscriptions: ({ model, props }) => [
+    props.layouts && !props.tab.initialWhere && !model.resizing && !Equal.equals(layoutsOf(model), props.layouts) &&
+      Subscription.make("layout", Stream.make(DataGridMessage.PublishLayouts())),
     props.active && HtmlSubscription.onDocument("keydown", ({ ctrl, editable, key, meta }) => {
       if (!(meta || ctrl)) return undefined
       const lower = key.toLowerCase()
@@ -2192,6 +2264,7 @@ export const DataGridNoDeps = DataGridDef.make({
         ),
         IconButton(h, { icon: "filter", label: "Column filters", active: model.showFilters || Object.keys(model.quickFilters).length > 0 })
           .on("click", DataGridMessage.ToggledFilters()),
+        !h.props.tab.initialWhere && IconButton(h, { icon: "view", label: "Table views" }).on("click", DataGridMessage.OpenViews()),
         ColumnsPanel(h, model, frame),
         frame.editable
           ? IconButton(h, { icon: "add", label: "Add row" }).on("click", DataGridMessage.ClickedAddRow())
@@ -2278,6 +2351,7 @@ export const DataGridNoDeps = DataGridDef.make({
           Button(h, { size: "sm" }).on("click", DataGridMessage.ClickedReviewChanges()).children("Review SQL…"),
           Button(h, { size: "sm", variant: "primary" }).on("click", DataGridMessage.ClickedReviewChanges()).children("Commit ⌘S")
         ),
+      ViewsDialog(h, model),
       ReviewDialog(h, model, statements),
       RowFormDialog(h, model, frame)
     )

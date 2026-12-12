@@ -101,6 +101,7 @@ pub fn profile(id: &str, port: u16, mode: SslMode) -> ConnectionProfileInput {
         user: USER.into(),
         ssl: SslSettings { mode, ca_cert_path: None },
         connect_timeout_sec: 10,
+        environment: None,
         read_only: false,
         transport: Transport::Direct,
     }

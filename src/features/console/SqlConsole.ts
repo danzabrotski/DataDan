@@ -5,14 +5,15 @@
  * cancel; transaction state with commit/rollback; searchable history;
  * autocomplete from the catalog.
  */
-import { ToastProvider } from "effect/ui/kit"
+import { production } from "#domain/Connection"
+import { Dialog, ToastProvider } from "effect/ui/kit"
 import { Command, Component, Mount, Subscription, UiSchema } from "effect/ui"
 import { Html, HtmlSubscription } from "effect/ui/html"
 import { Effect, Layer, Option, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Icon } from "../../components/Icon.ts"
 import { icons } from "../../components/icons.ts"
-import { Badge, Button, EmptyState, ErrorState, formatCount, formatDuration, IconButton, inputClass, Kbd, Loading, Spinner } from "../../components/ui.ts"
+import { Badge, Button, dialogPortalClass, EmptyState, ErrorState, formatCount, formatDuration, IconButton, inputClass, Kbd, Loading, Spinner } from "../../components/ui.ts"
 import { ErrorKind } from "../../domain/Errors.ts"
 import { QueryResult, TransactionStatus } from "../../domain/Result.ts"
 import { ConsoleTab } from "../../domain/Workspace.ts"
@@ -54,6 +55,7 @@ export const SqlConsoleMessage = UiSchema.TaggedEnum({
   SelectedEditor: { from: Schema.Number, to: Schema.Number },
   RequestedRunEditor: { scope: Schema.Literals(["statement", "all"]), doc: Schema.String, from: Schema.Number, to: Schema.Number },
   RequestedExplainEditor: { analyze: Schema.Boolean, doc: Schema.String, from: Schema.Number, to: Schema.Number },
+  ConfirmedWrite: {}, CancelledWrite: {},
   ClickedRun: {},
   ClickedRunAll: {},
   ClickedExplain: { analyze: Schema.Boolean },
@@ -67,6 +69,7 @@ export const SqlConsoleMessage = UiSchema.TaggedEnum({
   SucceededTransaction: { status: TransactionStatus },
   FailedTransaction: { message: Schema.String },
   PickedMaxRows: { value: Schema.Number },
+  SaveQuery: { sql: Schema.NullOr(Schema.String) },
   ToggledHistory: {},
   UpdatedHistorySearch: { value: Schema.String },
   ClickedHistoryEntry: { sql: Schema.String },
@@ -82,12 +85,16 @@ export const SqlConsoleEvents = UiSchema.TaggedEnum({
   StartedQuery: { queryId: Schema.String, label: Schema.String },
   FinishedQuery: {},
   ChangedTransaction: { status: TransactionStatus },
+  RequestedSave: { sql: Schema.String, history: Schema.Boolean },
   UpdatedDraft: { sql: Schema.String }
 })
 
 const SqlConsoleProps = Schema.Struct({ tab: ConsoleTab, active: Schema.Boolean, elapsedMs: Schema.Number })
 
 const SqlConsoleModel = Schema.Struct({
+  pendingWrite: Schema.NullOr(Schema.Struct({
+    entries: Schema.Array(Entry), sessionId: Schema.String, target: Schema.String, updatedAt: Schema.String
+  })),
   sql: Schema.String,
   savedSql: Schema.String,
   edits: Schema.Number,
@@ -253,6 +260,7 @@ const errorRange = (doc: string, entry: Entry, position: number, message: string
 
 export const SqlConsoleNoDeps = SqlConsoleDef.make({
   init: ({ props }) => ({
+    pendingWrite: null,
     sql: props.tab.sql,
     savedSql: props.tab.sql,
     edits: 0,
@@ -276,6 +284,17 @@ export const SqlConsoleNoDeps = SqlConsoleDef.make({
     SelectedEditor: ($, { from, to }) => $.evolve({ selection: { from, to } }),
     RequestedRunEditor: ($, { doc, from, scope, to }) => startRun($, doc, from, to, scope, null),
     RequestedExplainEditor: ($, { analyze, doc, from, to }) => startRun($, doc, from, to, "statement", { analyze }),
+    CancelledWrite: $ => $.evolve({ pendingWrite: null }),
+    ConfirmedWrite: $ => {
+      const pending = $.model.pendingWrite
+      if (!pending) return $.model
+      const profile = profileFor($)
+      if (pending.sessionId !== sessionIdOf($.queries) || profile?.updatedAt !== pending.updatedAt ||
+          pending.target !== profile.name + " / " + $.props.tab.database) {
+        return $.evolve({ pendingWrite: null, notice: "Connection changed. Review the target and run again." })
+      }
+      return submitBatch($, $.model.sql, pending.sessionId, pending.entries)
+    },
     ClickedRun: ($) => startRun($, $.model.sql, $.model.selection.from, $.model.selection.to, "statement", null),
     ClickedRunAll: ($) => startRun($, $.model.sql, 0, 0, "all", null),
     ClickedExplain: ($, { analyze }) => startRun($, $.model.sql, $.model.selection.from, $.model.selection.to, "statement", { analyze }),
@@ -337,6 +356,7 @@ export const SqlConsoleNoDeps = SqlConsoleDef.make({
     PickedMaxRows: ($, { value }) => $.evolve({ maxRows: value }),
     ToggledHistory: ($) => $.evolve({ historyOpen: !$.model.historyOpen }),
     UpdatedHistorySearch: ($, { value }) => $.evolve({ historySearch: value }),
+    SaveQuery: ($, { sql }) => $.emit(SqlConsoleEvents.RequestedSave({ sql: sql ?? $.model.sql, history: sql !== null })),
     ClickedHistoryEntry: ($, { sql }) =>
       $.evolve({
         sql: $.model.sql.trim() === "" ? sql : `${$.model.sql.replace(/\s*$/, "")}\n\n${sql}`,
@@ -395,6 +415,7 @@ export const SqlConsoleNoDeps = SqlConsoleDef.make({
                 h.option.key(String(n)).attr("value", String(n)).selected(model.maxRows === n).children(formatCount(n))
               ))
           ),
+          Button(h, { size: "sm" }).disabled(!model.sql.trim()).on("click", SqlConsoleMessage.SaveQuery({ sql: null })).children("Save query…"),
           IconButton(h, { icon: "history", label: "History", active: model.historyOpen }).on("click", SqlConsoleMessage.ToggledHistory())
         ),
         // Editor
@@ -463,13 +484,34 @@ export const SqlConsoleNoDeps = SqlConsoleDef.make({
             ]
         )
       ),
-      model.historyOpen && HistoryPanel(h, model)
+      model.historyOpen && HistoryPanel(h, model),
+      Dialog(h, {
+        props: { open: model.pendingWrite !== null && h.props.active },
+        onEmit: { RequestedClose: () => SqlConsoleMessage.CancelledWrite(), RequestedOpen: () => undefined, Settled: () => undefined },
+        view: d => h.div.class("contents").children(d.portal(h.div.class(dialogPortalClass))?.children(
+          d.backdrop(h.div.class("fixed inset-0 bg-scrim")),
+          d.viewport(h.div.class("fixed inset-0 grid place-items-center p-6")).children(
+            d.popup(h.div.class("flex max-h-[80vh] w-full max-w-xl flex-col gap-3 rounded-xl border border-border bg-bg-elevated-solid p-5 shadow-pop")).children(
+              d.title(h.h2.class("font-semibold text-danger")).children("Run SQL on Production?"),
+              d.description(h.p.class("break-all text-sm")).children(model.pendingWrite?.target ?? ""),
+              h.div.class("overflow-auto").children((model.pendingWrite?.entries ?? []).map(e =>
+                h.pre.key(e.id).class("whitespace-pre-wrap break-all border-t border-border py-2 text-xs").children(e.sql))),
+              h.div.class("flex justify-end gap-2").children(
+                Button(h).on("click", SqlConsoleMessage.CancelledWrite()).children("Cancel"),
+                Button(h, { variant: "danger" }).on("click", SqlConsoleMessage.ConfirmedWrite()).children("Run on Production"))
+            )
+          )
+        ))
+      })
     )
   }
 })
 
 type Self = Parameters<typeof anyUpdate>[0]
 const anyUpdate = SqlConsoleDef.update(($) => $.model)
+
+const profileFor = ($: Self) => AsyncResult.isSuccess($.queries.connections)
+  ? $.queries.connections.value.find(p => p.id === $.props.tab.connectionId) : undefined
 
 function startRun(
   $: Self,
@@ -480,7 +522,8 @@ function startRun(
   explain: { readonly analyze: boolean } | null
 ) {
   const sessionId = sessionIdOf($.queries)
-  if (sessionId === null || $.model.runningQueryId !== null) return $.model
+  if (sessionId === null || $.model.runningQueryId !== null || $.model.pendingWrite) return $.model
+  if (!profileFor($)) return $.evolve({ notice: "Connection settings are unavailable." })
   const dialect = dialectFor("postgres")
   const statements = statementsFor(doc, from, to, scope)
   if (statements.length === 0) return $.evolve({ sql: doc, notice: "Nothing to run: the cursor isn't in a statement." })
@@ -497,8 +540,19 @@ function startRun(
   const runId = $.model.runId + 1
   const queued = explain === null ? statements : [{ ...first, sql: dialect.explainSql(first.sql, explain) }]
   const entries = queued.map((s, i) => entryFor(runId, i, { sql: s.sql, from: explain === null ? s.from : first.from }, explain !== null))
+  const profile = profileFor($)
+  if (profile && production(profile)?.confirmSql && entries.some(e => dialect.isWrite(e.sql))) {
+    return $.evolve({ sql: doc, pendingWrite: {
+      entries, sessionId, updatedAt: profile.updatedAt, target: profile.name + " / " + $.props.tab.database
+    } })
+  }
+  return submitBatch($, doc, sessionId, entries)
+}
+
+function submitBatch($: Self, doc: string, sessionId: string, entries: readonly Entry[]) {
+  const runId = $.model.runId + 1
   const queryId = queryIdFor($.props.tab.id, runId, 0)
-  return $.evolve({ sql: doc, runId, entries, activeEntry: 0, runningQueryId: queryId, error: null, notice: null })
+  return $.evolve({ pendingWrite: null, sql: doc, runId, entries, activeEntry: 0, runningQueryId: queryId, error: null, notice: null })
     .run(RunStatement.make({ sessionId, consoleId: $.props.tab.id, queryId, sql: entries[0]!.sql, maxRows: $.model.maxRows }))
     .emit(SqlConsoleEvents.StartedQuery({ queryId, label: labelOf(entries[0]!.sql) }))
 }
@@ -631,7 +685,8 @@ const HistoryPanel = SqlConsoleDef.fragment((h, model: SqlConsoleModel) =>
           entries.length === 0
             ? h.p.class("p-3 text-center text-xs text-fg-muted").children(model.historySearch === "" ? "Statements you run show up here." : "No matches.")
             : h.ul.class("flex flex-col gap-1").children(entries.map((entry) =>
-              h.li.key(entry.id).children(
+              h.li.key(entry.id).class("flex items-start").children(
+                IconButton(h, { icon: "add", label: "Save history query", size: "sm" }).on("click", SqlConsoleMessage.SaveQuery({ sql: entry.sql })),
                 h.button.class("w-full rounded-md border border-transparent p-2 text-left hover:border-border hover:bg-bg")
                   .attrs({ type: "button", title: "Insert into the editor" })
                   .on("click", SqlConsoleMessage.ClickedHistoryEntry({ sql: entry.sql }))

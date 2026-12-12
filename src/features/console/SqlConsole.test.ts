@@ -1,3 +1,4 @@
+import { demoProfiles } from "../../services/demoData.ts"
 import { Component } from "effect/ui"
 import { Story } from "effect/ui/testing"
 import { assert, describe, it } from "@effect/vitest"
@@ -25,7 +26,7 @@ const result = (queryId: string, fields: Partial<QueryResult> = {}): QueryResult
 
 const start = () =>
   Effect.map(Story.make(SqlConsoleNoDeps, { tab, active: true, elapsedMs: 0 }), (s) =>
-    s.loaded("connections", []).loaded("session", session).loaded("completion", catalog))
+    s.loaded("connections", [{ ...demoProfiles[0]!, id: tab.connectionId }]).loaded("session", session).loaded("completion", catalog))
 
 describe("SqlConsole story", () => {
   it.effect("runs every statement in order and reports start and finish", () =>
@@ -142,3 +143,24 @@ describe("SqlConsole story", () => {
         .emitted(SqlConsoleEvents.FinishedQuery())
     }))
 })
+
+it.effect("checks the whole production batch and selection before running anything", () =>
+  Effect.gen(function*() {
+    const s = yield* Story.make(SqlConsoleNoDeps, { tab, active: true, elapsedMs: 0 })
+    const profile = { ...demoProfiles[0]!, id: "c1", environment: { label: "Production", confirmSql: true, confirmEdits: false } }
+    s.loaded("connections", [profile]).loaded("session", session).loaded("completion", catalog)
+    const doc = "select 'delete'; /* a /* b */ c */ DROP table t;"
+    for (const scope of ["all", "statement"] as const) {
+      s.send(SqlConsoleMessage.RequestedRunEditor({ scope, doc, from: doc.indexOf("DROP"), to: doc.length }))
+      assert.lengthOf(s.model.pendingWrite!.entries, scope === "all" ? 2 : 1)
+      assert.isEmpty(s.pending)
+      s.send(SqlConsoleMessage.CancelledWrite())
+      assert.isEmpty(s.pending)
+    }
+    s.send(SqlConsoleMessage.RequestedRunEditor({ scope: "statement", doc: "delete from t", from: 0, to: 0 }))
+      .send(SqlConsoleMessage.ConfirmedWrite())
+      .expectExact(RunStatement)
+      .emitted(SqlConsoleEvents.StartedQuery({ queryId: "console:1#1.0", label: "delete from t" }))
+      .resolve(RunStatement, SqlConsoleMessage.SucceededRunStatement({ queryId: "console:1#1.0", result: result("console:1#1.0") }))
+      .emitted(SqlConsoleEvents.FinishedQuery())
+  }))

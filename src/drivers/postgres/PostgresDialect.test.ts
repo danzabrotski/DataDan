@@ -182,3 +182,10 @@ describe("quick filters and keywords", () => {
     expect(PostgresDialect.isWrite("select * from t")).toBe(false)
   })
 })
+
+it("classifies production writes using unquoted words", () => {
+  for (const sql of ["update t set a=1", "-- example\n delete from t", "truncate t", "/* a /* nested */ b */ DROP table t"]) {
+    expect(PostgresDialect.isWrite(sql)).toBe(true)
+  }
+  expect(PostgresDialect.isWrite("with a as (select 'update', $$delete$$) select * from a /* merge */")).toBe(false)
+})
