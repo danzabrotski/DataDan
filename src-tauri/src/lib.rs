@@ -122,6 +122,7 @@ pub fn run() {
             commands::catalog_schemas,
             commands::catalog_objects,
             commands::catalog_details,
+            commands::catalog_diagram,
             commands::catalog_completion,
             commands::query_run,
             commands::query_cancel,

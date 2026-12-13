@@ -32,7 +32,7 @@ use crate::driver::{Canceller, ConnectParams, ObjectRef, RunControl, RunRequest,
 use crate::error::{AppError, ErrorKind};
 use crate::export::{CsvRecordCounter, JsonArrayWriter, write_error};
 use crate::model::{
-    CompletionCatalog, DatabaseInfo, EditStatement, ExportFormat, Notice, ObjectDetails, ObjectInfo,
+    CompletionCatalog, DiagramCatalog, DatabaseInfo, EditStatement, ExportFormat, Notice, ObjectDetails, ObjectInfo,
     QueryResult, ResultColumn, Row, SchemaInfo, TransactionAction, TransactionStatus, non_negative_int,
 };
 
@@ -554,6 +554,11 @@ impl Session for PgSession {
     async fn details(&self, object: &ObjectRef) -> Result<ObjectDetails, AppError> {
         let client = self.pooled().await?;
         catalog::details(&client, object).await
+    }
+
+    async fn diagram(&self, schema: &str) -> Result<DiagramCatalog, AppError> {
+        let client = self.pooled().await?;
+        catalog::diagram(&client, schema).await
     }
 
     async fn completion(&self) -> Result<CompletionCatalog, AppError> {

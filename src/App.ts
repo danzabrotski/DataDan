@@ -17,6 +17,7 @@ import { ConnectionProfile } from "./domain/Connection.ts"
 import { TransactionStatus } from "./domain/Result.ts"
 import { DEFAULT_PROJECT_ID } from "./domain/Project.ts"
 import {
+  DiagramTarget,
   decodeWorkspace,
   defaultSidebarWidth,
   emptyProjectWorkspace,
@@ -29,6 +30,7 @@ import {
   WorkspaceTab
 } from "./domain/Workspace.ts"
 import { ConnectionEditor } from "./features/connections/ConnectionEditor.ts"
+import { Diagrams, DiagramLayouts, emptyDiagram } from "#domain/Diagram"
 import { Layouts, TableLayouts, layoutKey, emptyLayouts } from "#domain/Layout"
 import { nodeId } from "./features/explorer/tree.ts"
 import { ObjectTarget } from "#domain/Workspace"
@@ -39,6 +41,7 @@ import { NewConsoleRequest, OpenObjectRequest } from "./features/events.ts"
 import { Explorer } from "./features/explorer/Explorer.ts"
 import { DataGrid } from "./features/grid/DataGrid.ts"
 import { CommandPalette, PaletteAction } from "./features/palette/CommandPalette.ts"
+import { DiagramView } from "./features/diagram/DiagramView.ts"
 import { StructureView } from "./features/structure/StructureView.ts"
 import { DeleteProjectDialog, ProjectEditor } from "./features/projects/ProjectEditor.ts"
 import { ProjectSwitcher } from "./features/projects/ProjectSwitcher.ts"
@@ -83,6 +86,7 @@ export type Shortcut = typeof Shortcut.Type
 const Running = Schema.Struct({ queryId: Schema.String, label: Schema.String, elapsedMs: Schema.Number })
 
 export const AppMessage = UiSchema.TaggedEnum({
+  ChangedDiagram: { connectionId: Schema.String, key: Schema.String, layouts: DiagramLayouts },
   ChangedLayouts: { connectionId: Schema.String, key: Schema.String, layouts: TableLayouts },
   ToggledFavorite: { target: ObjectTarget },
   RequestedLibrary: { request: LibraryRequest },
@@ -116,6 +120,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   ClickedOpenPalette: {},
   ClickedSettings: {},
   ClosedSettings: {},
+  RequestedDiagram: DiagramTarget,
   RequestedOpenObjectExplorer: OpenObjectRequest,
   RequestedNewConsoleExplorer: NewConsoleRequest,
   RequestedNewConnectionExplorer: {},
@@ -150,6 +155,7 @@ const Editor = Schema.Struct({
 })
 
 export const AppModel = Schema.Struct({
+  diagrams: Diagrams,
   layouts: Layouts,
   favorites: Schema.Array(ObjectTarget),
   deletingConnections: Schema.Array(Schema.String),
@@ -251,12 +257,14 @@ const releaseTab = (model: AppModel, id: string) => {
 const favoriteId = (target: ObjectTarget) => nodeId({ _tag: "Object", target })
 const forgetConnections = (model: AppModel, ids: readonly string[]): AppModel => ({
   ...model,
+  diagrams: Object.fromEntries(Object.entries(model.diagrams).filter(([id]) => !ids.includes(id))),
   layouts: Object.fromEntries(Object.entries(model.layouts).filter(([id]) => !ids.includes(id))),
   favorites: model.favorites.filter(t => !ids.includes(t.connectionId))
 })
 
 const snapshot = (model: AppModel): WorkspaceState => ({
   version: 2,
+  diagrams: model.diagrams,
   layouts: model.layouts,
   favorites: model.favorites,
   libraries: model.libraries,
@@ -345,6 +353,7 @@ const openEditor = (model: AppModel, connectionId: string | null): AppModel => (
 export const AppNoDeps = AppDef.make({
   init: ($) =>
     $.set({
+      diagrams: {},
       layouts: {},
       favorites: [], deletingConnections: [],
       libraries: {}, libraryRequest: null,
@@ -375,6 +384,11 @@ export const AppNoDeps = AppDef.make({
     SavedWorkspace: $ => $.evolve({ saveFailed: false }),
     FailedWorkspace: $ => $.evolve({ saveFailed: true }),
     RetrySave: persistNow,
+    ChangedDiagram: ($, { connectionId, key, layouts }) => $.combine(() => ({
+      ...$.model, diagrams: {
+        ...$.model.diagrams, [connectionId]: { ...$.model.diagrams[connectionId], [key]: layouts }
+      }
+    }), persist),
     ChangedLayouts: ($, { connectionId, key, layouts }) => $.combine(() => ({
       ...$.model, layouts: {
         ...$.model.layouts, [connectionId]: { ...$.model.layouts[connectionId], [key]: layouts }
@@ -409,6 +423,7 @@ export const AppNoDeps = AppDef.make({
       return $.set(reconcileProjects({
         ...$.model,
         loaded: true,
+        diagrams: state.diagrams ?? {},
         layouts: state.layouts ?? {},
         favorites: state.favorites ?? [],
         libraries: Object.fromEntries(Object.entries(state.libraries ?? {}).filter(([id]) => !projectIds.length || projectIds.includes(id))),
@@ -495,6 +510,10 @@ export const AppNoDeps = AppDef.make({
     ClickedSettings: ($) => $.evolve({ settingsOpen: true }),
     ClosedSettings: ($) => $.evolve({ settingsOpen: false }),
     ClickedOpenPalette: ($) => $.evolve({ paletteOpen: true }),
+    RequestedDiagram: ($, { connectionId, database, schema, focus }) => $.combine(() => openTab($.model, {
+      _tag: "Diagram", id: `diagram:${JSON.stringify([connectionId, database, schema, focus])}`,
+      connectionId, database, schema, focus
+    }), persist),
     RequestedOpenObjectExplorer: ($, request) => $.combine(() => openObject($.model, request), persist),
     RequestedNewConsoleExplorer: ($, { connectionId, database, sql }) =>
       $.combine(() => newConsoleOn($.model, connectionId, database, sql), persist),
@@ -659,6 +678,7 @@ export const AppNoDeps = AppDef.make({
                 props: { favorites: model.favorites.map(favoriteId), initialExpanded: model.expanded, projectId: model.activeProjectId, projectName: activeProjectName },
                 onEmit: {
                   ToggledFavorite: data => AppMessage.ToggledFavorite(data),
+                  RequestedDiagram: request => AppMessage.RequestedDiagram(request),
                   RequestedOpenObject: (request) => AppMessage.RequestedOpenObjectExplorer(request),
                   RequestedNewConsole: (request) => AppMessage.RequestedNewConsoleExplorer(request),
                   RequestedNewConnection: () => AppMessage.RequestedNewConnectionExplorer(),
@@ -728,6 +748,15 @@ export const AppNoDeps = AppDef.make({
                             }),
                             RequestedOpenObject: (request) => AppMessage.RequestedOpenObjectTab(request),
                             RequestedNewConsole: (request) => AppMessage.RequestedNewConsoleTab(request)
+                          }
+                        })
+                        : tab._tag === "Diagram"
+                        ? DiagramView(h, {
+                          key: childKey, fallback,
+                          props: { tab, layouts: model.diagrams[tab.connectionId]?.[tab.id] ?? emptyDiagram },
+                          onEmit: {
+                            ChangedDiagram: ({ layouts }) => AppMessage.ChangedDiagram({ connectionId: tab.connectionId, key: tab.id, layouts }),
+                            RequestedOpenObject: request => AppMessage.RequestedOpenObjectTab(request)
                           }
                         })
                         : tab._tag === "Structure"

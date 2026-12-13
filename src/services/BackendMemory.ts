@@ -457,6 +457,15 @@ export const makeMemoryBackend = (options: MemoryOptions = {}): { readonly servi
             : `-- ${other.kind} ${other.schema}.${other.name}`
         })
       })),
+    diagram: (sessionId) =>
+      delay(Effect.map(session("catalog_diagram", sessionId), () => ({
+        tables: tables.filter(t => t.info.kind.endsWith("Table") || t.info.kind === "table").map(t => ({
+          schema: t.info.schema, name: t.info.name, kind: t.info.kind, accessible: true,
+          columns: t.columns.map(({ name, dataType }) => ({ name, dataType })),
+          primaryKey: t.columns.filter(c => c.isPrimaryKey).map(c => c.name)
+        })),
+        foreignKeys: tables.flatMap(t => t.foreignKeys)
+      }))),
     completion: (sessionId) =>
       delay(Effect.map(session("catalog_completion", sessionId), () => ({
         defaultSchema: "public",

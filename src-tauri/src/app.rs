@@ -516,6 +516,10 @@ impl AppCore {
         self.session(&request.session_id)?.session.details(&object).await
     }
 
+    pub async fn catalog_diagram(&self, request: CatalogObjectsRequest) -> Result<DiagramCatalog, AppError> {
+        self.session(&request.session_id)?.session.diagram(&request.schema).await
+    }
+
     pub async fn catalog_completion(&self, request: SessionRequest) -> Result<CompletionCatalog, AppError> {
         self.session(&request.session_id)?.session.completion().await
     }

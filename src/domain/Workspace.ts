@@ -3,6 +3,7 @@
  * (through the backend, which keeps it opaque) and restored on launch. It never holds a secret; console drafts
  * are SQL text the user typed.
  */
+import { Diagrams } from "./Diagram.ts"
 import { Layouts } from "./Layout.ts"
 import { Libraries } from "./Library.ts"
 import { Schema } from "effect"
@@ -60,7 +61,16 @@ export const ConsoleTab = Schema.TaggedStruct("Console", {
 })
 export type ConsoleTab = typeof ConsoleTab.Type
 
-export const WorkspaceTab = Schema.Union([DataTab, StructureTab, ConsoleTab])
+export const DiagramTarget = {
+  connectionId: Schema.String,
+  database: Schema.String,
+  schema: Schema.String,
+  focus: Schema.NullOr(Schema.String)
+}
+export const DiagramTab = Schema.TaggedStruct("Diagram", { id: Schema.String, ...DiagramTarget })
+export type DiagramTab = typeof DiagramTab.Type
+
+export const WorkspaceTab = Schema.Union([DataTab, StructureTab, ConsoleTab, DiagramTab])
 export type WorkspaceTab = typeof WorkspaceTab.Type
 
 /** What each project remembers: its open tabs, the active one and the expanded explorer nodes. */
@@ -78,6 +88,7 @@ export const emptyProjectWorkspace: ProjectWorkspace = { tabs: [], activeTabId: 
 export const WorkspaceState = Schema.Struct({
   version: Schema.Literal(2),
   favorites: Schema.optionalKey(Schema.Array(ObjectTarget)),
+  diagrams: Schema.optionalKey(Diagrams),
   layouts: Schema.optionalKey(Layouts),
   libraries: Schema.optionalKey(Libraries),
   activeProjectId: Schema.String,
@@ -128,6 +139,8 @@ export const maxSidebarWidth = 520
 
 export const tabTitle = (tab: WorkspaceTab): string => {
   switch (tab._tag) {
+    case "Diagram":
+      return `Diagram · ${tab.focus ?? tab.schema}`
     case "Data":
       return tab.name
     case "Structure":

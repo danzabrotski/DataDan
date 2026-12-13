@@ -191,3 +191,19 @@ export const CompletionCatalog = Schema.Struct({
   }))
 })
 export type CompletionCatalog = typeof CompletionCatalog.Type
+
+export const DiagramTable = Schema.Struct({
+  schema: Schema.String,
+  name: Schema.String,
+  kind: ObjectKind,
+  accessible: Schema.Boolean,
+  columns: Schema.Array(Schema.Struct({ name: Schema.String, dataType: Schema.String })),
+  primaryKey: Schema.Array(Schema.String)
+})
+export type DiagramTable = typeof DiagramTable.Type
+
+export const DiagramCatalog = Schema.Struct({
+  tables: Schema.Array(DiagramTable),
+  foreignKeys: Schema.Array(ForeignKeyInfo)
+})
+export type DiagramCatalog = typeof DiagramCatalog.Type

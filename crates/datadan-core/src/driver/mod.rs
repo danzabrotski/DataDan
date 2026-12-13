@@ -34,7 +34,7 @@ use tokio::io::AsyncWrite;
 
 use crate::error::AppError;
 use crate::model::{
-    ConnectionProfileInput, CompletionCatalog, DatabaseInfo, EditStatement, Engine, ExportFormat, ObjectDetails,
+    ConnectionProfileInput, CompletionCatalog, DiagramCatalog, DatabaseInfo, EditStatement, Engine, ExportFormat, ObjectDetails,
     ObjectInfo, ObjectKind, QueryResult, SchemaInfo, SslSettings, TestResult, TransactionAction,
     TransactionStatus,
 };
@@ -160,6 +160,7 @@ pub trait Session: Send + Sync {
     async fn schemas(&self) -> Result<Vec<SchemaInfo>, AppError>;
     async fn objects(&self, schema: &str) -> Result<Vec<ObjectInfo>, AppError>;
     async fn details(&self, object: &ObjectRef) -> Result<ObjectDetails, AppError>;
+    async fn diagram(&self, schema: &str) -> Result<DiagramCatalog, AppError>;
     async fn completion(&self) -> Result<CompletionCatalog, AppError>;
 
     /// One bounded, database-enforced read-only transaction, independent of consoles.

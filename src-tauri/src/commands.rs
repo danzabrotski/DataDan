@@ -124,6 +124,11 @@ pub async fn catalog_details(core: Core<'_>, request: CatalogDetailsRequest) -> 
 }
 
 #[tauri::command]
+pub async fn catalog_diagram(core: Core<'_>, request: CatalogObjectsRequest) -> Result<DiagramCatalog, AppError> {
+    logged("catalog_diagram", core.catalog_diagram(request)).await
+}
+
+#[tauri::command]
 pub async fn catalog_completion(core: Core<'_>, request: SessionRequest) -> Result<CompletionCatalog, AppError> {
     logged("catalog_completion", core.catalog_completion(request)).await
 }

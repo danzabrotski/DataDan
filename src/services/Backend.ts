@@ -7,6 +7,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { Context, Effect, Layer, Schema } from "effect"
 import {
+  DiagramCatalog,
   CompletionCatalog,
   DatabaseInfo,
   ObjectDetails,
@@ -94,6 +95,7 @@ export interface BackendShape {
   schemas(sessionId: string): Effect.Effect<ReadonlyArray<SchemaInfo>, BackendError>
   objects(sessionId: string, schema: string): Effect.Effect<ReadonlyArray<ObjectInfo>, BackendError>
   details(request: DetailsRequest): Effect.Effect<ObjectDetails, BackendError>
+  diagram(sessionId: string, schema: string): Effect.Effect<DiagramCatalog, BackendError>
   completion(sessionId: string): Effect.Effect<CompletionCatalog, BackendError>
   runQuery(request: RunQueryRequest): Effect.Effect<QueryResult, BackendError>
   cancelQuery(queryId: string): Effect.Effect<boolean, BackendError>
@@ -189,6 +191,7 @@ export const makeBackend = (invokeFn: Invoke): BackendShape => {
       schemas: (sessionId) => call("catalog_schemas", Schema.Array(SchemaInfo), { sessionId }),
       objects: (sessionId, schema) => call("catalog_objects", Schema.Array(ObjectInfo), { sessionId, schema }),
       details: (request) => call("catalog_details", ObjectDetails, request),
+      diagram: (sessionId, schema) => call("catalog_diagram", DiagramCatalog, { sessionId, schema }),
       completion: (sessionId) => call("catalog_completion", CompletionCatalog, { sessionId }),
       runQuery: (request) => call("query_run", QueryResult, request),
       cancelQuery: (queryId) => call("query_cancel", Schema.Boolean, { queryId }),

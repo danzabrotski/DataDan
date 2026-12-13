@@ -12,7 +12,7 @@ use super::types::category_from_catalog;
 use crate::driver::ObjectRef;
 use crate::error::{AppError, ErrorKind};
 use crate::model::{
-    ColumnForeignKey, ColumnInfo, CompletionCatalog, CompletionColumn, CompletionObject,
+    ColumnForeignKey, ColumnInfo, CompletionCatalog, DiagramCatalog, CompletionColumn, CompletionObject,
     CompletionSchema, ConstraintInfo, ConstraintType, DatabaseInfo, ForeignKeyInfo, IndexInfo,
     ObjectDetails, ObjectInfo, ObjectKind, SchemaInfo, TriggerInfo, TypeCategory,
 };
@@ -488,6 +488,14 @@ async fn foreign_keys(client: &Client, oid: u32, outgoing: bool) -> Result<Vec<F
         "con.confrelid = $1 AND NOT EXISTS (SELECT 1 FROM pg_constraint pcon
                                             WHERE pcon.oid = con.conparentid AND pcon.confrelid = con.confrelid)"
     };
+    query_foreign_keys(client, filter, &[&oid]).await
+}
+
+async fn query_foreign_keys(
+    client: &Client,
+    filter: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<Vec<ForeignKeyInfo>, AppError> {
     let sql = format!(
         "SELECT con.conname::text, sn.nspname::text, sc.relname::text,
                 ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
@@ -502,7 +510,7 @@ async fn foreign_keys(client: &Client, oid: u32, outgoing: bool) -> Result<Vec<F
          WHERE con.contype = 'f' AND {filter}
          ORDER BY sn.nspname, sc.relname, con.conname"
     );
-    let rows = client.query(&sql, &[&oid]).await.map_err(db)?;
+    let rows = client.query(&sql, params).await.map_err(db)?;
     rows.iter()
         .map(|r| {
             Ok(ForeignKeyInfo {
@@ -718,6 +726,43 @@ async fn relation_details(client: &Client, object: &ObjectRef) -> Result<ObjectD
     d.referenced_by = refs;
     d.triggers = trgs;
     Ok(d)
+}
+
+/// Load the lightweight database graph once so expansion can cross schemas.
+/// Include system tables only when explicitly browsing their schema.
+pub async fn diagram(client: &Client, schema: &str) -> Result<DiagramCatalog, AppError> {
+    let sql = format!(
+        "SELECT n.nspname::text, c.relname::text, c.relkind::text,
+                has_schema_privilege(n.oid, 'USAGE') AND has_any_column_privilege(c.oid, 'SELECT'),
+                ARRAY(SELECT a.attname::text FROM pg_attribute a
+                      WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum),
+                ARRAY(SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a
+                      WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum),
+                ARRAY(SELECT a.attname::text FROM pg_constraint pk
+                      JOIN pg_attribute a ON a.attrelid = pk.conrelid AND a.attnum = ANY(pk.conkey)
+                      WHERE pk.conrelid = c.oid AND pk.contype = 'p')
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE c.relkind IN ('r', 'p', 'f') AND NOT c.relispartition AND {HIDDEN_SCHEMAS}
+           AND (n.nspname = $1 OR n.nspname NOT IN ('pg_catalog', 'information_schema'))
+         ORDER BY n.nspname, c.relname"
+    );
+    let rows = client.query(&sql, &[&schema]).await.map_err(db)?;
+    let mut tables = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let Some(kind) = relkind_to_kind(&get::<String>(row, 2)?) else { continue };
+        let names: Vec<String> = get(row, 4)?;
+        let types: Vec<String> = get(row, 5)?;
+        tables.push(crate::model::DiagramTable {
+            schema: get(row, 0)?,
+            name: get(row, 1)?,
+            kind,
+            accessible: get(row, 3)?,
+            columns: names.into_iter().zip(types).map(|(name, data_type)| CompletionColumn { name, data_type }).collect(),
+            primary_key: get(row, 6)?,
+        });
+    }
+    let foreign_keys = query_foreign_keys(client, "con.conparentid = 0", &[]).await?;
+    Ok(DiagramCatalog { tables, foreign_keys })
 }
 
 pub async fn completion(client: &Client) -> Result<CompletionCatalog, AppError> {

@@ -447,6 +447,24 @@ pub struct CompletionCatalog {
     pub schemas: Vec<CompletionSchema>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagramTable {
+    pub schema: String,
+    pub name: String,
+    pub kind: ObjectKind,
+    pub columns: Vec<CompletionColumn>,
+    pub primary_key: Vec<String>,
+    pub accessible: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagramCatalog {
+    pub tables: Vec<DiagramTable>,
+    pub foreign_keys: Vec<ForeignKeyInfo>,
+}
+
 // ---------------------------------------------------------------------------
 // Result.ts
 // ---------------------------------------------------------------------------
