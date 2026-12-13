@@ -23,8 +23,8 @@
     "typecheck": "tsc",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "tauri": "tauri"
+    "test:rust": "cargo test --workspace --locked",
+    "tauri": "node build/tauri.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

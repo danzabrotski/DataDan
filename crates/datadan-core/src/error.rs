@@ -118,7 +118,7 @@ impl AppError {
 pub type AppResult<T> = Result<T, AppError>;
 
 /// Joins a background task, turning a panic or cancellation into an `internal` error.
-pub(crate) fn join_error(err: tokio::task::JoinError) -> AppError {
+pub fn join_error(err: tokio::task::JoinError) -> AppError {
     AppError::internal(format!("A background task failed: {err}"))
 }
 

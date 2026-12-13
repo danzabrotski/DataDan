@@ -167,7 +167,7 @@ impl CsvRecordCounter {
     }
 }
 
-pub(crate) fn write_error(err: std::io::Error) -> AppError {
+pub fn write_error(err: std::io::Error) -> AppError {
     AppError::storage("Couldn't write the export file.").with_detail(err.to_string())
 }
 

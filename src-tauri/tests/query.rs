@@ -40,6 +40,7 @@ async fn queries() {
     let port = pg.port;
     run_cases(vec![
         case!(text_values_and_categories, port),
+        case!(bounded_read_only, port),
         case!(console_cursor_limits_rows, port),
         case!(pool_runs_truncate, port),
         case!(syntax_error_has_position, port),
@@ -488,4 +489,29 @@ async fn consoles_close_and_reopen(port: u16) {
     c.core.session_close(SessionRequest { session_id: s.session_id.clone() }).await.unwrap();
     let err = c.console(&s, "SELECT 1").await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotConnected);
+}
+
+async fn bounded_read_only(port: u16) {
+    use datadan_core::driver::{RunControl, connect_params, driver_for};
+    use datadan_core::operations::ReadOnlyQuery;
+    use datadan_core::secrets::Secret;
+    let p = profile("bounded", port, SslMode::Prefer);
+    let params = connect_params(&p, DB.into(), Some(Secret::new(PASSWORD)));
+    let session = driver_for(p.engine).open(params).await.unwrap();
+    let query = |sql: &str, params| ReadOnlyQuery {
+        sql: sql.into(), params, max_rows: 2, max_bytes: 4096,
+        deadline: tokio::time::Instant::now() + Duration::from_secs(3),
+    };
+    let rows = session.query_read_only(
+        query("SELECT $1::date, $2::text, $3::int, current_setting('transaction_read_only')",
+            vec![Some("2026-03-01".into()), Some("'; COMMIT; --".into()), None]),
+        RunControl::new(),
+    ).await.unwrap();
+    assert_eq!(rows.rows[0], vec![Some("2026-03-01".into()), Some("'; COMMIT; --".into()), None, Some("on".into())]);
+    let err = session.query_read_only(query("SELECT nextval('s_ro')", vec![]), RunControl::new()).await.err().unwrap();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+    let rows = session.query_read_only(query("SELECT generate_series(1, 100)", vec![]), RunControl::new()).await.unwrap();
+    assert_eq!(rows.rows.len(), 2);
+    assert!(rows.truncated);
+    session.close().await;
 }

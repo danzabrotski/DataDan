@@ -59,9 +59,20 @@ export const ConnectionProfileInput = Schema.Struct({
 })
 export type ConnectionProfileInput = typeof ConnectionProfileInput.Type
 
+export const CliAccess = Schema.Literals(["disabled", "catalog", "readOnly"])
+export type CliAccess = typeof CliAccess.Type
+
+export const sameCliTarget = (a: ConnectionProfileInput, b: ConnectionProfileInput) =>
+  a.id === b.id && a.projectId === b.projectId && a.engine === b.engine && a.host === b.host &&
+  a.port === b.port && a.user === b.user && a.database === b.database && a.readOnly === b.readOnly &&
+  a.ssl.mode === b.ssl.mode && a.ssl.caCertPath === b.ssl.caCertPath && a.transport._tag === b.transport._tag &&
+  a.environment?.label === b.environment?.label && a.environment?.confirmSql === b.environment?.confirmSql &&
+  a.environment?.confirmEdits === b.environment?.confirmEdits
+
 /** A saved profile as the backend returns it. */
 export const ConnectionProfile = Schema.Struct({
   ...ConnectionProfileInput.fields,
+  cliAccess: Schema.optionalKey(CliAccess),
   /** Whether the keychain holds a password for this profile. */
   hasPassword: Schema.Boolean,
   createdAt: Schema.String,

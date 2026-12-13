@@ -22,24 +22,17 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+datadan-core = { path = "../crates/datadan-core" }
+dirs = "6"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
-tokio-postgres = "0.7"
-deadpool-postgres = "0.15"
-postgres-native-tls = "0.5"
-native-tls = "0.2"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 async-trait = "0.1"
-thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 regex = "1"
-zeroize = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter"] }
 
@@ -61,14 +54,10 @@ path = "src/bin/dev_bridge.rs"
 required-features = ["dev-bridge"]
 
 [dev-dependencies]
+tokio-postgres = "0.7"
 tempfile = "3"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
 tiny_http = "0.12"
 
-# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
-[profile.release]
-codegen-units = 1
-lto = true
-opt-level = 3
-panic = "abort"
-strip = true
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::AsyncWriteExt;
 
-use crate::driver::{ConnectParams, ObjectRef, RunControl, RunRequest, RunTarget, Session, driver_for};
+use crate::driver::{connect_params, ObjectRef, RunControl, RunRequest, RunTarget, Session, driver_for};
 use crate::error::{AppError, ErrorKind, join_error};
 use crate::export::write_error;
 use crate::fsutil::io_error;
@@ -62,22 +62,6 @@ struct RunRegistration<'a> {
 impl Drop for RunRegistration<'_> {
     fn drop(&mut self) {
         self.runs.lock().unwrap().remove(&self.query_id);
-    }
-}
-
-fn connect_params(profile: &ConnectionProfileInput, database: String, password: Option<Secret>) -> ConnectParams {
-    ConnectParams {
-        host: profile.host.clone(),
-        port: u16::try_from(profile.port).unwrap_or(5432),
-        database,
-        user: profile.user.clone(),
-        password,
-        ssl: profile.ssl.clone(),
-        connect_timeout: u64::try_from(profile.connect_timeout_sec)
-            .ok()
-            .filter(|s| *s > 0)
-            .map(Duration::from_secs),
-        read_only: profile.read_only,
     }
 }
 
@@ -182,6 +166,7 @@ impl AppCore {
 
     fn with_password(stored: StoredProfile, has_password: bool) -> ConnectionProfile {
         ConnectionProfile {
+            cli_access: stored.cli_access(),
             profile: stored.profile,
             has_password,
             created_at: stored.created_at,
@@ -235,7 +220,7 @@ impl AppCore {
     // -- projects ------------------------------------------------------------
 
     fn project_out(&self, stored: &StoredProject) -> Project {
-        stored.to_project(&self.icons)
+        stored.to_project(|file| self.icons.data_url(file))
     }
 
     pub async fn projects_list(&self) -> Result<Vec<Project>, AppError> {
@@ -375,6 +360,9 @@ impl AppCore {
         request.profile.validate()?;
         self.check_project(&request.profile)?;
         let id = request.profile.id.clone();
+        if !matches!(request.password, PasswordChange::Keep) {
+            self.profiles.revoke_cli(&id)?;
+        }
         let has_password = match request.password {
             PasswordChange::Set { value } => {
                 self.secret_set(&id, value).await?;
@@ -386,7 +374,7 @@ impl AppCore {
             }
             PasswordChange::Keep => None,
         };
-        let stored = self.profiles.upsert(request.profile)?;
+        let stored = self.profiles.save(request.profile, request.cli_access)?;
         self.close_sessions_for(&id).await;
         let has_password = match has_password {
             Some(known) => known,
@@ -426,6 +414,7 @@ impl AppCore {
 
     /// Removes the profile, its keychain entry, its history and its sessions.
     pub async fn connections_delete(&self, request: DeleteConnectionRequest) -> Result<(), AppError> {
+        self.profiles.revoke_cli(&request.id)?;
         self.close_sessions_for(&request.id).await;
         self.secret_delete(&request.id).await?;
         self.profiles.remove(&request.id)?;

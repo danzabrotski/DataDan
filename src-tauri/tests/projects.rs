@@ -44,6 +44,7 @@ impl Ctx {
     async fn save(&self, profile: ConnectionProfileInput) -> Result<ConnectionProfile, datadan_lib::error::AppError> {
         self.core
             .connections_save(SaveConnectionRequest {
+                cli_access: None,
                 profile,
                 password: PasswordChange::Set { value: Secret::new("pw") },
             })
@@ -417,4 +418,27 @@ async fn icons_from_urls() {
         .await
         .unwrap();
     assert_eq!(project.icon.unwrap().source, ProjectIconSource::Url { url: site });
+}
+
+#[tokio::test]
+async fn desktop_grants_are_opt_in_and_local_to_one_target() {
+    let c = ctx();
+    let mut p = profile("cli", DEFAULT_PROJECT_ID);
+    assert_eq!(c.save(p.clone()).await.unwrap().cli_access, CliAccess::Disabled);
+    let save = |profile, cli_access| c.core.connections_save(SaveConnectionRequest {
+        profile, cli_access, password: PasswordChange::Keep,
+    });
+    let approved = save(p.clone(), Some(CliAccess::Catalog)).await.unwrap();
+    assert_eq!(approved.cli_access, CliAccess::Catalog);
+    p.name = "New name".into();
+    assert_eq!(save(p.clone(), None).await.unwrap().cli_access, CliAccess::Catalog);
+    let copy = c.core.connections_duplicate(DuplicateConnectionRequest {
+        id: p.id.clone(), new_id: "copy".into(), name: "Copy".into(),
+    }).await.unwrap();
+    assert_eq!(copy.cli_access, CliAccess::Disabled);
+    p.port += 1;
+    let changed = save(p.clone(), Some(CliAccess::Catalog)).await.unwrap();
+    assert_eq!(changed.cli_access, CliAccess::Disabled);
+    save(p.clone(), Some(CliAccess::ReadOnly)).await.unwrap();
+    assert_eq!(c.save(p).await.unwrap().cli_access, CliAccess::Disabled);
 }

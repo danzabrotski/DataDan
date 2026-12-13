@@ -1,0 +1,15 @@
+[package]
+name = "datadan-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+datadan-core = { path = "../datadan-core" }
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "signal", "macros", "time"] }
+
+[dev-dependencies]
+tempfile = "3"

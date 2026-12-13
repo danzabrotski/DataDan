@@ -13,7 +13,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::fsutil::{atomic_write, io_error};
-use crate::icons::{IconStore, StoredIcon};
+use crate::model::ProjectIconSource;
+
+/// An icon as recorded in `projects.json`: the stored file's name (in
+/// `project-icons/`) and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredIcon {
+    pub file: String,
+    pub source: ProjectIconSource,
+}
+
+
 use crate::model::{DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME, Project, ProjectIcon, ProjectInput};
 use crate::profiles::{ProfileStore, now_rfc3339};
 
@@ -39,9 +50,9 @@ impl StoredProject {
     }
 
     /// The wire shape: the icon file becomes a `data:` URL (none when the file is missing).
-    pub fn to_project(&self, icons: &IconStore) -> Project {
+    pub fn to_project(&self, load: impl Fn(&str) -> Option<String>) -> Project {
         let icon = self.icon.as_ref().and_then(|icon| {
-            icons.data_url(&icon.file).map(|data_url| ProjectIcon { data_url, source: icon.source.clone() })
+            load(&icon.file).map(|data_url| ProjectIcon { data_url, source: icon.source.clone() })
         });
         Project {
             id: self.id.clone(),
@@ -103,7 +114,7 @@ impl ProjectStore {
                 .with_hint("Fix or move the file aside; DataDan creates a new one when it starts.")
         };
         let file: ProjectsFile = serde_json::from_slice(&bytes).map_err(|e| damaged(e.to_string()))?;
-        if file.version > FILE_VERSION {
+        if file.version != FILE_VERSION {
             return Err(AppError::storage(format!(
                 "The projects file {} was written by a newer version of DataDan.",
                 self.path.display()
@@ -137,6 +148,7 @@ impl ProjectStore {
     /// `createdAt`). The name is trimmed, 1–64 characters, and unique ignoring case.
     pub fn save(&self, input: &ProjectInput) -> Result<StoredProject, AppError> {
         let name = input.validated_name()?;
+        let _file = crate::fsutil::config_lock(self.path.parent().unwrap(), true)?;
         let _guard = self.lock.lock().unwrap();
         let mut projects = self.read()?;
         if projects.iter().any(|p| p.id != input.id && same_name(&p.name, &name)) {
@@ -163,6 +175,7 @@ impl ProjectStore {
 
     /// Sets or clears a project's icon; returns the project and the icon it replaced.
     pub fn set_icon(&self, id: &str, icon: Option<StoredIcon>) -> Result<(StoredProject, Option<StoredIcon>), AppError> {
+        let _file = crate::fsutil::config_lock(self.path.parent().unwrap(), true)?;
         let _guard = self.lock.lock().unwrap();
         let mut projects = self.read()?;
         let project = projects.iter_mut().find(|p| p.id == id).ok_or_else(missing_project)?;
@@ -188,6 +201,7 @@ impl ProjectStore {
 
     /// Removes by id; returns whether it existed. Refuses the last project.
     pub fn remove(&self, id: &str) -> Result<bool, AppError> {
+        let _file = crate::fsutil::config_lock(self.path.parent().unwrap(), true)?;
         let _guard = self.lock.lock().unwrap();
         let mut projects = self.read()?;
         if !projects.iter().any(|p| p.id == id) {
@@ -220,8 +234,9 @@ pub struct Migration {
 /// `connections.json`, so no connection ever names a project that isn't on
 /// disk. Running it again changes nothing.
 ///
-/// Called before the stores are shared, so it needs no lock across them.
+/// Hold a single exclusive lock across both file changes.
 pub fn migrate(profiles: &ProfileStore, projects: &ProjectStore) -> Result<Migration, AppError> {
+    let _file = crate::fsutil::config_lock(projects.path.parent().unwrap(), true)?;
     let mut report = Migration::default();
     let file = profiles.read_file()?;
     let mut list = projects.list()?;
@@ -243,7 +258,9 @@ pub fn migrate(profiles: &ProfileStore, projects: &ProjectStore) -> Result<Migra
         let mut stored = file.profiles;
         let known: HashSet<String> = projects.list()?.into_iter().map(|p| p.id).collect();
         for profile in &mut stored {
+            if file.version < 2 { profile.revoke(); }
             if !known.contains(&profile.profile.project_id) {
+                profile.revoke();
                 profile.profile.project_id = DEFAULT_PROJECT_ID.to_owned();
                 report.assigned += 1;
             }

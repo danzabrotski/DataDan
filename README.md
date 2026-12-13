@@ -12,7 +12,7 @@
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-supported-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org)
 [![Effect](https://img.shields.io/badge/built%20with-Effect-black)](https://effect.website)
 
-[Features](#features) · [Getting started](#getting-started) · [Development](#development) · [Architecture](#architecture) · [Contributing](#contributing)
+[Features](#features) · [Getting started](#getting-started) · [CLI](docs/cli.md) · [Development](#development) · [Architecture](#architecture) · [Contributing](#contributing)
 
 </div>
 
@@ -78,6 +78,13 @@ keychain.
   or dynamic SQL. Use database permissions or a read-only connection to
   enforce access restrictions.
 - Passwords are stored only in the OS keychain.
+
+### Terminal and automation
+
+In **Settings → DataDan CLI**, install the bundled `datadan` command. Give
+a saved connection catalog or read-only SQL access in the connection editor.
+Then quit Desktop and run `datadan connections list --json`. See the
+[CLI guide](docs/cli.md) for shell setup, examples and the JSON contract.
 
 ### Schema explorer
 
@@ -215,7 +222,7 @@ postgres://datadan:datadan@localhost:54329/sample?sslmode=require
 ### Build
 
 ```sh
-pnpm tauri build    # macOS: src-tauri/target/release/bundle/macos/DataDan.app and a .dmg
+pnpm tauri build    # macOS: target/release/bundle/macos/DataDan.app and a .dmg
 ```
 
 ## Development
@@ -258,15 +265,18 @@ src/                       Effect UI frontend (TypeScript)
   components/              design system: tokens are in styles.css; Icon (Solar), buttons, states
   features/                projects (switcher, editor), explorer, connections, grid, structure, console, palette
   shell/                   tab bar, status bar, pure workspace operations (tabs per project)
-src-tauri/src/             Rust backend
+crates/datadan-cli/        terminal commands, completions, JSON v1 and subprocess tests
+src-tauri/src/             Desktop lifecycle, installation, icons, history and workspace
   app.rs                   AppCore: every command's logic, independent of Tauri
   commands.rs              thin #[tauri::command] wrappers
+  cli_install.rs           per-user command installation and ownership checks
+  icons.rs, favicon.rs     project icon fetching, rendering and storage
+crates/datadan-core/src/   shared model, errors, storage, grants and bounded operations
   driver/mod.rs            Driver + Session traits (the engine boundary)
   driver/postgres/         tokio-postgres driver: TLS modes, pools, catalog, DDL, cursors, cancel, notices
   secrets.rs               OS keychain (keyring) behind a SecretStore trait
   projects.rs              projects + the startup migration into Default project
-  icons.rs, favicon.rs     project icons: sniff, decode, fit to 128 px, bounded URL fetch, a site's own icon, storage
-  profiles.rs, history.rs, workspace.rs, export.rs
+  profiles.rs              saved connection metadata and target-bound CLI permissions
 dev/                       docker-compose PostgreSQL with SSL, sample data, db.sh
 ```
 
@@ -287,10 +297,10 @@ The UI never writes SQL or names an engine directly. To add an engine
    object kinds. Register it in `src/drivers/dialects.ts` and add the engine to
    `Engine` in `src/domain/Connection.ts`.
 2. On the backend, implement `Driver` and `Session`
-   (`src-tauri/src/driver/mod.rs`) in `src-tauri/src/driver/<engine>/`, and
-   route the engine in `AppCore`.
+   (`crates/datadan-core/src/driver/mod.rs`) in `crates/datadan-core/src/driver/<engine>/`, and
+   route the engine in `driver_for`.
 
-The IPC contract (`src/domain/*.ts` ↔ `src-tauri/src/model.rs`) is
+The IPC contract (`src/domain/*.ts` ↔ `crates/datadan-core/src/model.rs`) is
 engine-neutral. Connection profiles carry a `transport` union, with only
 `Direct` today, so SSH tunnels can be added later without migrating saved
 profiles.

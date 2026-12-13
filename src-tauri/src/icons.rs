@@ -18,11 +18,10 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
-use serde::{Deserialize, Serialize};
+pub use crate::projects::StoredIcon;
 
 use crate::error::{AppError, ErrorKind};
 use crate::fsutil::{atomic_write, io_error, safe_file_stem};
-use crate::model::ProjectIconSource;
 
 /// The most bytes read from a file or a URL.
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -61,15 +60,6 @@ impl PreparedIcon {
     fn mime(svg: bool) -> &'static str {
         if svg { "image/svg+xml" } else { "image/png" }
     }
-}
-
-/// An icon as recorded in `projects.json`: the stored file's name (in
-/// `project-icons/`) and where it came from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StoredIcon {
-    pub file: String,
-    pub source: ProjectIconSource,
 }
 
 fn not_an_image() -> AppError {

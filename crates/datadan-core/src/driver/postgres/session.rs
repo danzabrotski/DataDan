@@ -25,6 +25,9 @@ use super::errors::{Phase, classify_error, classify_pool_error, is_multiple_stat
 use super::sql::{self, ReadOnlyViolation, TxEffect};
 use super::types::{category_of, display_name};
 use super::catalog;
+use crate::operations::{Catalog, Operation, Response, ReadOnlyQuery, Rows};
+
+mod bounded;
 use crate::driver::{Canceller, ConnectParams, ObjectRef, RunControl, RunRequest, RunTarget, Session, SessionMeta};
 use crate::error::{AppError, ErrorKind};
 use crate::export::{CsvRecordCounter, JsonArrayWriter, write_error};
@@ -517,6 +520,20 @@ impl PgSession {
 impl Session for PgSession {
     fn meta(&self) -> &SessionMeta {
         &self.meta
+    }
+
+    async fn query_read_only(&self, query: ReadOnlyQuery, control: Arc<RunControl>) -> Result<Rows, AppError> {
+        use crate::driver::Driver;
+        super::PostgresDriver.validate_read_only(&query)?;
+        let deadline = query.deadline;
+        match self.bounded(Operation::Query(query), control, deadline).await? {
+            Response::Query(rows) => Ok(rows),
+            _ => unreachable!("query returned catalog data"),
+        }
+    }
+
+    async fn catalog_read_only(&self, catalog: Catalog, control: Arc<RunControl>, deadline: tokio::time::Instant) -> Result<Response, AppError> {
+        self.bounded(Operation::Catalog(catalog), control, deadline).await
     }
 
     async fn databases(&self) -> Result<Vec<DatabaseInfo>, AppError> {

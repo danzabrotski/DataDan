@@ -26,6 +26,19 @@ const saved = {
 }
 
 describe("ConnectionEditor story", () => {
+  it.effect("makes CLI access an explicit choice", () =>
+    Effect.gen(function*() {
+      const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: saved, initialProjectId: DEFAULT_PROJECT_ID })
+      s.loaded("projects", demoProjects)
+      assert.strictEqual(s.model.cliAccess, "disabled")
+      s.send(ConnectionEditorMessage.PickedCliAccess({ access: "catalog" }))
+        .send(ConnectionEditorMessage.Submitted()).expectExact(SaveConnection)
+      assert.deepInclude(s.pending[0]!.command.args, { cliAccess: "catalog" })
+      const profile = { ...saved, cliAccess: "catalog" as const }
+      s.resolve(SaveConnection, ConnectionEditorMessage.SucceededSaveConnection({ profile }))
+        .emitted(ConnectionEditorEvents.Saved({ profile }))
+    }))
+
   it.effect("keeps production confirmations independent", () =>
     Effect.gen(function*() {
       const s = yield* Story.make(ConnectionEditorNoDeps, { open: true, initialProfile: saved, initialProjectId: DEFAULT_PROJECT_ID })

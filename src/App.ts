@@ -45,6 +45,7 @@ import { ProjectSwitcher } from "./features/projects/ProjectSwitcher.ts"
 import { ListConnections, OpenSession } from "./queries/Connections.ts"
 import { ListProjects } from "./queries/Projects.ts"
 import { Backend } from "./services/Backend.ts"
+import { CliSettings } from "./shell/CliSettings.ts"
 import { StatusBar } from "./shell/StatusBar.ts"
 import { TabBar } from "./shell/TabBar.ts"
 import {
@@ -113,6 +114,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   ReleasedSidebarResizer: {},
   ClickedNewConsole: {},
   ClickedOpenPalette: {},
+  ClickedSettings: {},
+  ClosedSettings: {},
   RequestedOpenObjectExplorer: OpenObjectRequest,
   RequestedNewConsoleExplorer: NewConsoleRequest,
   RequestedNewConnectionExplorer: {},
@@ -172,6 +175,7 @@ export const AppModel = Schema.Struct({
   editorCount: Schema.Number,
   projectEditor: ProjectDialog,
   deletingProject: ProjectDialog,
+  settingsOpen: Schema.Boolean,
   paletteOpen: Schema.Boolean,
   running: Schema.Record(Schema.String, Running),
   transactions: Schema.Record(Schema.String, TransactionStatus),
@@ -361,6 +365,7 @@ export const AppNoDeps = AppDef.make({
       editorCount: 0,
       projectEditor: { key: "project-editor-0", open: false, projectId: null },
       deletingProject: { key: "delete-project-0", open: false, projectId: null },
+      settingsOpen: false,
       paletteOpen: false,
       running: {},
       transactions: {},
@@ -487,6 +492,8 @@ export const AppNoDeps = AppDef.make({
       }),
     ReleasedSidebarResizer: ($) => $.combine(() => ({ ...$.model, resizing: null }), persist),
     ClickedNewConsole: ($) => $.combine(() => newConsole($.model, connectionsOf($.queries, $.model.activeProjectId)), persist),
+    ClickedSettings: ($) => $.evolve({ settingsOpen: true }),
+    ClosedSettings: ($) => $.evolve({ settingsOpen: false }),
     ClickedOpenPalette: ($) => $.evolve({ paletteOpen: true }),
     RequestedOpenObjectExplorer: ($, request) => $.combine(() => openObject($.model, request), persist),
     RequestedNewConsoleExplorer: ($, { connectionId, database, sql }) =>
@@ -689,6 +696,7 @@ export const AppNoDeps = AppDef.make({
               onToggleSidebar: AppMessage.ClickedToggleSidebar(),
               onToggleQueries: AppMessage.ClickedToggleQueries(),
               onNewConsole: AppMessage.ClickedNewConsole(),
+              onSettings: AppMessage.ClickedSettings(),
               onOpenPalette: AppMessage.ClickedOpenPalette(),
               theme: model.theme,
               onPickTheme: (theme) => AppMessage.PickedTheme({ theme })
@@ -777,6 +785,10 @@ export const AppNoDeps = AppDef.make({
             running: active === undefined ? null : model.running[active.id] ?? null,
             onCancel: active === undefined ? null : AppMessage.ClickedCancelQuery({ tabId: active.id }),
             tabCount: model.tabs.length
+          }),
+          model.settingsOpen && CliSettings(h, {
+            key: "cli-settings", props: {},
+            onEmit: { Closed: () => AppMessage.ClosedSettings() }
           }),
           CommandPalette(h, {
             key: "palette",

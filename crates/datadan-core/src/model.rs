@@ -183,10 +183,22 @@ impl ConnectionProfileInput {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CliAccess {
+    Catalog,
+    ReadOnly,
+    #[default]
+    #[serde(other)]
+    Disabled,
+}
+
 /// A saved profile as the backend returns it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionProfile {
+    #[serde(default)]
+    pub cli_access: CliAccess,
     #[serde(flatten)]
     pub profile: ConnectionProfileInput,
     /// Whether the keychain holds a password for this profile.
@@ -621,6 +633,8 @@ pub struct SetProjectIconDataRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveConnectionRequest {
+    #[serde(default)]
+    pub cli_access: Option<CliAccess>,
     pub profile: ConnectionProfileInput,
     pub password: PasswordChange,
 }
@@ -753,7 +767,7 @@ pub struct FileWriteTextRequest {
 
 /// Converts a JSON number from the UI into a count, rejecting negatives,
 /// fractions and non-finite values.
-pub(crate) fn non_negative_int(value: f64, field: &str) -> Result<u64, AppError> {
+pub fn non_negative_int(value: f64, field: &str) -> Result<u64, AppError> {
     if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= 9.007_199_254_740_991e15 {
         Ok(value as u64)
     } else {
@@ -792,11 +806,13 @@ mod tests {
         assert_eq!(input.ssl.mode, SslMode::VerifyCa);
         let profile = ConnectionProfile {
             profile: input,
+            cli_access: CliAccess::Disabled,
             has_password: true,
             created_at: "2026-01-01T00:00:00.000Z".into(),
             updated_at: "2026-01-01T00:00:00.000Z".into(),
         };
         let mut expected = input_json();
+        expected["cliAccess"] = json!("disabled");
         expected["hasPassword"] = json!(true);
         expected["createdAt"] = json!("2026-01-01T00:00:00.000Z");
         expected["updatedAt"] = json!("2026-01-01T00:00:00.000Z");

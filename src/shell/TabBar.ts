@@ -36,6 +36,7 @@ export const TabBar = <M>(h: Html.H<M>, options: {
   readonly onToggleQueries: M
   readonly onNewConsole: M
   readonly onOpenPalette: M
+  readonly onSettings: M
   readonly theme: Theme
   readonly onPickTheme: (theme: Theme) => M
 }) =>
@@ -103,6 +104,7 @@ export const TabBar = <M>(h: Html.H<M>, options: {
           active: options.queriesVisible, size: "sm", tooltipSide: "left"
         }).attr("aria-expanded", options.queriesVisible ? "true" : "false").on("click", options.onToggleQueries),
         IconButton(h, { icon: "search", label: "Search", shortcut: "⌘K", size: "sm", tooltipSide: "left" }).on("click", options.onOpenPalette),
+        IconButton(h, { icon: "tuning", label: "Settings", size: "sm", tooltipSide: "left" }).on("click", options.onSettings),
         IconButton(h, { icon: themeIcon[options.theme], label: themeLabel[options.theme], size: "sm", tooltipSide: "left" })
           .on("click", options.onPickTheme(nextTheme[options.theme]))
       )

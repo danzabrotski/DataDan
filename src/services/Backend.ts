@@ -17,6 +17,7 @@ import {
 import {
   ConnectionProfile,
   type ConnectionProfileInput,
+  type CliAccess,
   type PasswordChange,
   passwordChangeToWire,
   SessionInfo,
@@ -52,7 +53,18 @@ export interface DetailsRequest {
   readonly signature: string | null
 }
 
+export const CliAction = Schema.Literals(["status", "install", "repair", "remove"])
+export const CliStatus = Schema.Struct({
+  state: Schema.Literals(["absent", "installed", "conflict", "moved"]),
+  path: Schema.String,
+  directory: Schema.String,
+  version: Schema.NullOr(Schema.String),
+  detected: Schema.NullOr(Schema.String),
+  onPath: Schema.Boolean
+})
+
 export interface BackendShape {
+  manageCli(action: typeof CliAction.Type): Effect.Effect<typeof CliStatus.Type, BackendError>
   readonly listProjects: Effect.Effect<ReadonlyArray<Project>, BackendError>
   /** Creates or renames a project. */
   saveProject(project: ProjectInput): Effect.Effect<Project, BackendError>
@@ -70,7 +82,8 @@ export interface BackendShape {
   readonly listConnections: Effect.Effect<ReadonlyArray<ConnectionProfile>, BackendError>
   saveConnection(
     profile: ConnectionProfileInput,
-    password: PasswordChange
+    password: PasswordChange,
+    cliAccess?: CliAccess
   ): Effect.Effect<ConnectionProfile, BackendError>
   duplicateConnection(id: string, newId: string, name: string): Effect.Effect<ConnectionProfile, BackendError>
   deleteConnection(id: string): Effect.Effect<void, BackendError>
@@ -154,6 +167,7 @@ const callWith = (invokeFn: Invoke) =>
 export const makeBackend = (invokeFn: Invoke): BackendShape => {
   const call = callWith(invokeFn)
   return {
+      manageCli: (action) => call("cli_manage", CliStatus, { action }),
       listProjects: call("projects_list", Schema.Array(Project)),
       saveProject: (project) => call("projects_save", Project, { project }),
       deleteProject: (id) => Effect.asVoid(call("projects_delete", Null, { id })),
@@ -163,8 +177,8 @@ export const makeBackend = (invokeFn: Invoke): BackendShape => {
       previewProjectIcon: (input) => call("project_icon_preview", ProjectIcon, { input }),
       setProjectIconFromPreview: (projectId, icon) => call("project_icon_set_data", Project, { projectId, icon }),
       listConnections: call("connections_list", Schema.Array(ConnectionProfile)),
-      saveConnection: (profile, password) =>
-        call("connections_save", ConnectionProfile, { profile, password: passwordChangeToWire(password) }),
+      saveConnection: (profile, password, cliAccess) =>
+        call("connections_save", ConnectionProfile, { profile, ...(cliAccess && { cliAccess }), password: passwordChangeToWire(password) }),
       duplicateConnection: (id, newId, name) => call("connections_duplicate", ConnectionProfile, { id, newId, name }),
       deleteConnection: (id) => Effect.asVoid(call("connections_delete", Null, { id })),
       testConnection: (profile, password) =>
