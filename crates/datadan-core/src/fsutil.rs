@@ -30,8 +30,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
 
 /// A `storage` error naming the file and the OS reason.
 pub fn io_error(action: &str, path: &Path, err: &std::io::Error) -> AppError {
-    AppError::storage(format!("Couldn't {action} {}.", path.display()))
-        .with_detail(err.to_string())
+    AppError::storage(format!("Couldn't {action} {}.", path.display())).with_detail(err.to_string())
 }
 
 /// A file name that is safe for any id: `[A-Za-z0-9_-]` kept, anything else hex-escaped.
@@ -45,6 +44,32 @@ pub fn safe_file_stem(id: &str) -> String {
         }
     }
     if out.is_empty() { "~".to_owned() } else { out }
+}
+
+/// A stable lock file survives atomic replacements of both configuration files.
+/// Desktop creates it during startup. CLI readers never create files or folders.
+pub(crate) fn config_lock(dir: &Path, write: bool) -> Result<fs::File, AppError> {
+    use std::time::{Duration, Instant};
+    if write {
+        fs::create_dir_all(dir).map_err(|e| io_error("create", dir, &e))?;
+    }
+    let path = dir.join("configuration.lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(write)
+        .create(write)
+        .open(&path)
+        .map_err(|e| io_error("open", &path, &e))?;
+    let start = Instant::now();
+    loop {
+        match if write { file.try_lock() } else { file.try_lock_shared() } {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(2) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(_) => return Err(AppError::storage("DataDan configuration is busy or inaccessible.")),
+        }
+    }
 }
 
 #[cfg(test)]

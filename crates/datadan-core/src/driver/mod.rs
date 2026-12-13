@@ -34,11 +34,12 @@ use tokio::io::AsyncWrite;
 
 use crate::error::AppError;
 use crate::model::{
-    CompletionCatalog, DatabaseInfo, EditStatement, Engine, ExportFormat, ObjectDetails,
+    ConnectionProfileInput, CompletionCatalog, DiagramCatalog, DatabaseInfo, EditStatement, Engine, ExportFormat, ObjectDetails,
     ObjectInfo, ObjectKind, QueryResult, SchemaInfo, SslSettings, TestResult, TransactionAction,
     TransactionStatus,
 };
 use crate::secrets::Secret;
+use crate::operations::{ReadOnlyQuery, Rows, Catalog, Response};
 
 /// Everything needed to open a connection. `Debug` never shows the password.
 #[derive(Debug, Clone)]
@@ -142,6 +143,8 @@ impl RunControl {
 /// Opens connections for one engine.
 #[async_trait]
 pub trait Driver: Send + Sync {
+    /// Reject unsupported SQL before credential lookup or network I/O.
+    fn validate_read_only(&self, query: &ReadOnlyQuery) -> Result<(), AppError>;
     /// Connects, measures a round trip and closes again.
     async fn test(&self, params: &ConnectParams) -> Result<TestResult, AppError>;
     /// Opens a session (a pool plus lazily created console connections).
@@ -157,7 +160,12 @@ pub trait Session: Send + Sync {
     async fn schemas(&self) -> Result<Vec<SchemaInfo>, AppError>;
     async fn objects(&self, schema: &str) -> Result<Vec<ObjectInfo>, AppError>;
     async fn details(&self, object: &ObjectRef) -> Result<ObjectDetails, AppError>;
+    async fn diagram(&self, schema: &str) -> Result<DiagramCatalog, AppError>;
     async fn completion(&self) -> Result<CompletionCatalog, AppError>;
+
+    /// One bounded, database-enforced read-only transaction, independent of consoles.
+    async fn query_read_only(&self, query: ReadOnlyQuery, control: Arc<RunControl>) -> Result<Rows, AppError>;
+    async fn catalog_read_only(&self, catalog: Catalog, control: Arc<RunControl>, deadline: tokio::time::Instant) -> Result<Response, AppError>;
 
     /// Runs one statement (or a batch) and returns at most `max_rows` rows.
     /// Read-only sessions refuse writes before contacting the server.
@@ -189,5 +197,21 @@ pub trait Session: Send + Sync {
 pub fn driver_for(engine: Engine) -> Arc<dyn Driver> {
     match engine {
         Engine::Postgres => Arc::new(postgres::PostgresDriver::new()),
+    }
+}
+
+pub fn connect_params(profile: &ConnectionProfileInput, database: String, password: Option<Secret>) -> ConnectParams {
+    ConnectParams {
+        host: profile.host.clone(),
+        port: u16::try_from(profile.port).unwrap_or(5432),
+        database,
+        user: profile.user.clone(),
+        password,
+        ssl: profile.ssl.clone(),
+        connect_timeout: u64::try_from(profile.connect_timeout_sec)
+            .ok()
+            .filter(|s| *s > 0)
+            .map(Duration::from_secs),
+        read_only: profile.read_only,
     }
 }

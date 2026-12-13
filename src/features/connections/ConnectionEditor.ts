@@ -16,6 +16,8 @@ import {
   type ColorTag,
   ColorTag as ColorTagSchema,
   colorTags,
+  CliAccess,
+  sameCliTarget,
   ConnectionProfile,
   ConnectionProfileInput,
   defaultProfile,
@@ -75,6 +77,7 @@ export const ConnectionEditorMessage = UiSchema.TaggedEnum({
   GuardChanged: { field: Schema.Literals(["confirmSql", "confirmEdits"]), checked: Schema.Boolean },
   PickedColor: { color: ColorTagSchema },
   PickedSslMode: { mode: SslModeSchema },
+  PickedCliAccess: { access: CliAccess },
   PickedProject: { projectId: Schema.String },
   ToggledReadOnly: { checked: Schema.Boolean },
   UpdatedPassword: { value: Schema.Redacted(Schema.String) },
@@ -106,6 +109,7 @@ export const ConnectionEditorProps = Schema.Struct({
 
 const ConnectionEditorModel = Schema.Struct({
   form: Form,
+  cliAccess: CliAccess,
   password: Schema.Redacted(Schema.String),
   passwordTouched: Schema.Boolean,
   clearPassword: Schema.Boolean,
@@ -216,16 +220,16 @@ export class TestConnection extends Command.Service<TestConnection>()("connectio
 }
 
 export class SaveConnection extends Command.Service<SaveConnection>()("connections/SaveConnection", {
-  args: { profile: ConnectionProfileInput, password: PasswordChange },
+  args: { profile: ConnectionProfileInput, password: PasswordChange, cliAccess: Schema.optionalKey(CliAccess) },
   success: ConnectionEditorMessage,
   mode: "queue",
   invalidates: () => [ConnectionsTag, OpenSession]
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const backend = yield* Backend
-    return ({ password, profile }) =>
+    return ({ password, profile, cliAccess }) =>
       Effect.suspend(() =>
-        backend.saveConnection(profile.id === "" ? { ...profile, id: crypto.randomUUID() } : profile, password)
+        backend.saveConnection(profile.id === "" ? { ...profile, id: crypto.randomUUID() } : profile, password, cliAccess)
       ).pipe(Effect.match({
         onSuccess: (saved) => ConnectionEditorMessage.SucceededSaveConnection({ profile: saved }),
         onFailure: (error) => ConnectionEditorMessage.FailedSaveConnection(problem(error))
@@ -358,6 +362,7 @@ const TestPanel = ConnectionEditorDef.fragment((h, model: ConnectionEditorModel)
 
 export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
   init: ({ props }) => ({
+    cliAccess: props.initialProfile?.cliAccess ?? "disabled",
     form: formOf(props.initialProfile, props.initialProjectId),
     password: Redacted.make(""),
     passwordTouched: false,
@@ -375,6 +380,7 @@ export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
     GuardChanged: ($, { field, checked }) => $.evolve({ form: { ...$.model.form, [field]: checked } }),
     PickedColor: ($, { color }) => $.evolve({ form: { ...$.model.form, color } }),
     PickedSslMode: ($, { mode }) => $.evolve({ form: { ...$.model.form, sslMode: mode }, test: null }),
+    PickedCliAccess: ($, { access }) => $.evolve({ cliAccess: access }),
     PickedProject: ($, { projectId }) => $.evolve({ form: { ...$.model.form, projectId }, saveError: null }),
     ToggledReadOnly: ($, { checked }) => $.evolve({ form: { ...$.model.form, readOnly: checked } }),
     UpdatedPassword: ($, { value }) => $.evolve({ password: value, passwordTouched: true, clearPassword: false, test: null }),
@@ -420,6 +426,9 @@ export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
       const errors = validate($.model.form)
       if (Object.keys(errors).length > 0) return $.evolve({ submitted: true })
       return $.evolve({ submitted: true, saveError: null }).run(SaveConnection.make({
+        ...($.model.cliAccess === ($.props.initialProfile?.cliAccess ?? "disabled") ||
+          ($.props.initialProfile !== null && passwordChange($.model)._tag !== "Keep")
+          ? {} : { cliAccess: $.model.cliAccess }),
         profile: profileInput($.props.initialProfile?.id ?? "", $.model.form),
         password: passwordChange($.model)
       }))
@@ -434,6 +443,8 @@ export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
     const errors = model.submitted ? validate(model.form) : {}
     const savedPassword = editing?.hasPassword === true && !model.clearPassword && !model.passwordTouched
     const saving = h.isRunning(SaveConnection)
+    const changed = editing !== null && (!sameCliTarget(editing, profileInput(editing.id, model.form)) ||
+      passwordChange(model)._tag !== "Keep")
     return Dialog(h, {
       props: { open: h.props.open },
       onEmit: {
@@ -599,6 +610,19 @@ export const ConnectionEditorNoDeps = ConnectionEditorDef.make({
                         Icon(h, icons.readOnly, { size: 14, class: "text-fg-muted" }),
                         "Read-only connection"
                       )
+                    ),
+                    h.div.class("grid gap-1.5 border-t border-border pt-3").children(
+                      h.label.class("text-xs font-medium").attr("for", h.id("cli-access")).children("DataDan CLI access"),
+                      h.select.class(inputClass).attr("id", h.id("cli-access")).disabled(changed)
+                        .on("change", ({ value }) => {
+                          const access = CliAccess.literals.find((level) => level === value)
+                          return access && ConnectionEditorMessage.PickedCliAccess({ access })
+                        }).children(CliAccess.literals.map((access) =>
+                          h.option.key(access).attr("value", access).selected((changed ? "disabled" : model.cliAccess) === access)
+                            .children({ disabled: "Disabled", catalog: "Catalog only", readOnly: "Catalog and read-only SQL" }[access]))),
+                      h.p.class("text-2xs text-fg-muted").children(changed
+                        ? "Changing the target or password disables CLI access. Reopen the connection to grant access again."
+                        : "Local scripts and agents can inspect names and definitions in this database. SQL access also lets them read rows without confirmation.")
                     ),
                     TestPanel(h, model),
                     model.saveError !== null &&

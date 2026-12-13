@@ -12,7 +12,7 @@ import { AsyncResult } from "effect/reactivity"
 import { Icon } from "../../components/Icon.ts"
 import { icons } from "../../components/icons.ts"
 import { Button, ColorDot, dialogPortalClass, EmptyState, ErrorState, IconButton, inputClass, Kbd, popupClass, Spinner, topLayer } from "../../components/ui.ts"
-import { ObjectTarget } from "#domain/Workspace"
+import { DiagramTarget, ObjectTarget } from "#domain/Workspace"
 import { isRelation } from "../../domain/Catalog.ts"
 import type { ConnectionProfile } from "../../domain/Connection.ts"
 import { dialectFor } from "../../drivers/dialects.ts"
@@ -51,6 +51,7 @@ export type ExplorerMessage = typeof ExplorerMessage.Type
 
 export const ExplorerEvents = UiSchema.TaggedEnum({
   ToggledFavorite: { target: ObjectTarget },
+  RequestedDiagram: DiagramTarget,
   RequestedOpenObject: OpenObjectRequest,
   RequestedNewConsole: NewConsoleRequest,
   RequestedNewConnection: {},
@@ -314,6 +315,7 @@ const menuFor = (ref: NodeRef | null): ReadonlyArray<MenuEntry> => {
     case "Database":
     case "Schema":
       return [
+        ...(ref._tag === "Schema" ? [{ value: "diagram", label: "Open diagram" }] : []),
         { value: "newConsole", label: "New console" },
         { value: "refresh", label: "Refresh" },
         { value: "copyName", label: "Copy name" }
@@ -325,6 +327,8 @@ const menuFor = (ref: NodeRef | null): ReadonlyArray<MenuEntry> => {
         ? [
           { value: "openData", label: "Open data" },
           { value: "openStructure", label: "View structure" },
+          ...(ref.target.kind === "view" || ref.target.kind === "materializedView"
+            ? [] : [{ value: "diagram", label: "Show related tables" }]),
           { value: "selectInConsole", label: "Query in new console" },
           { value: "copyName", label: "Copy name", separatorBefore: true },
           { value: "copyQualified", label: "Copy qualified name" }
@@ -582,6 +586,13 @@ export const ExplorerNoDeps = ExplorerDef.make({
       switch (value) {
         case "favorite":
           return ref._tag === "Object" ? $.set(closed).emit(ExplorerEvents.ToggledFavorite({ target: ref.target })) : closed
+        case "diagram": {
+          if (ref._tag !== "Schema" && ref._tag !== "Object") return closed
+          const { connectionId, database, schema } = ref._tag === "Schema" ? ref : ref.target
+          return $.set(closed).emit(ExplorerEvents.RequestedDiagram({
+            connectionId, database, schema, focus: ref._tag === "Object" ? ref.target.name : null
+          }))
+        }
         case "openData":
         case "openStructure": {
           const event = openObject(ref, value === "openData" ? "data" : "structure")

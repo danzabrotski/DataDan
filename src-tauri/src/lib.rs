@@ -9,19 +9,13 @@
 //! - [`secrets`] (OS keychain), [`projects`] (with [`icons`]), [`profiles`], [`history`], [`workspace`] and [`export`]
 //!   are the local stores and helpers.
 
+pub use datadan_core::{driver, error, export, fsutil, model, profiles, projects, secrets};
 pub mod app;
 mod commands;
-pub mod driver;
-pub mod error;
-pub mod export;
+mod cli_install;
 pub mod favicon;
-mod fsutil;
 pub mod history;
 pub mod icons;
-pub mod model;
-pub mod profiles;
-pub mod projects;
-pub mod secrets;
 pub mod workspace;
 
 use std::sync::Arc;
@@ -37,7 +31,7 @@ use crate::secrets::{KEYCHAIN_SERVICE, KeyringSecretStore};
 fn init_tracing() {
     let level = if cfg!(debug_assertions) { "debug" } else { "info" };
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(format!("warn,datadan_lib={level}")));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(format!("warn,datadan_lib={level},datadan_core={level}")));
     let _ = tracing_subscriber::fmt().with_writer(std::io::stderr).with_env_filter(filter).try_init();
 }
 
@@ -108,6 +102,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::cli_manage,
             commands::projects_list,
             commands::projects_save,
             commands::projects_delete,
@@ -127,6 +122,7 @@ pub fn run() {
             commands::catalog_schemas,
             commands::catalog_objects,
             commands::catalog_details,
+            commands::catalog_diagram,
             commands::catalog_completion,
             commands::query_run,
             commands::query_cancel,

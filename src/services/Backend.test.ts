@@ -29,6 +29,35 @@ const fakeInvoke = (answers: Record<string, (args: Record<string, unknown> | und
 const profile = { ...defaultProfile("c1", DEFAULT_PROJECT_ID), name: "Local" }
 
 describe("Backend over Tauri IPC", () => {
+  it.effect("keeps CLI installation separate from a saved target grant", () =>
+    Effect.gen(function*() {
+      const status = {
+        state: "installed" as const, path: "/user bin/datadan", directory: "/user bin",
+        version: "0.3.0", detected: null, onPath: false
+      }
+      const { calls, invoke } = fakeInvoke({
+        cli_manage: () => status,
+        connections_save: () => ({ ...profile, cliAccess: "catalog", hasPassword: false, createdAt: "", updatedAt: "" })
+      })
+      const backend = makeBackend(invoke)
+      assert.deepStrictEqual(yield* backend.manageCli("install"), status)
+      assert.deepStrictEqual(calls, [{ command: "cli_manage", args: { request: { action: "install" } } }])
+      const saved = yield* backend.saveConnection(profile, { _tag: "Keep" }, "catalog")
+      assert.strictEqual(saved.cliAccess, "catalog")
+      assert.deepStrictEqual(calls[1]?.args, { request: { profile, cliAccess: "catalog", password: { _tag: "Keep" } } })
+    }))
+
+  it.effect("starts disabled and clears access on changed and copied targets", () =>
+    Effect.gen(function*() {
+      const { service } = makeMemoryBackend({ profiles: [] })
+      const keep = { _tag: "Keep" } as const
+      assert.strictEqual((yield* service.saveConnection(profile, keep)).cliAccess, "disabled")
+      assert.strictEqual((yield* service.saveConnection(profile, keep, "readOnly")).cliAccess, "readOnly")
+      assert.strictEqual((yield* service.duplicateConnection(profile.id, "copy", "Copy")).cliAccess, "disabled")
+      const moved = yield* service.saveConnection({ ...profile, host: "new.example.org" }, keep, "readOnly")
+      assert.strictEqual(moved.cliAccess, "disabled")
+    }))
+
   it.effect("wraps arguments in `request` and unwraps the password only on the wire", () =>
     Effect.gen(function*() {
       const { calls, invoke } = fakeInvoke({

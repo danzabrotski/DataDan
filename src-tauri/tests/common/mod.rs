@@ -114,7 +114,7 @@ pub fn set(password: &str) -> PasswordChange {
 impl Ctx {
     pub async fn save(&self, profile: ConnectionProfileInput, password: PasswordChange) -> ConnectionProfile {
         self.core
-            .connections_save(SaveConnectionRequest { profile, password })
+            .connections_save(SaveConnectionRequest { cli_access: None, profile, password })
             .await
             .expect("save profile")
     }

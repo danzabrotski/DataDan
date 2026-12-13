@@ -89,6 +89,7 @@ async fn catalog() {
         case!(databases_and_schemas, port),
         case!(objects_of_a_schema, port),
         case!(table_details, port),
+        case!(diagram_catalog, port),
         case!(foreign_keys_both_ways, port),
         case!(identity_comments_and_quoting, port),
         case!(views_and_materialized_views, port),
@@ -264,6 +265,23 @@ async fn table_details(port: u16) {
     assert_contains(ddl, "CREATE INDEX orders_open_idx ON shop.orders USING btree (status, customer_id) WHERE (status <> 'shipped'::shop.order_status);");
     assert_contains(ddl, "CREATE TRIGGER orders_touch BEFORE UPDATE ON shop.orders FOR EACH ROW EXECUTE FUNCTION shop.touch_updated_at();");
     assert!(!ddl.contains("CREATE UNIQUE INDEX orders_pkey"), "constraint indexes are not repeated");
+}
+
+async fn diagram_catalog(port: u16) {
+    let (c, s) = open(port).await;
+    let graph = c.core.catalog_diagram(CatalogObjectsRequest {
+        session_id: s.session_id, schema: "shop".into(),
+    }).await.unwrap();
+    let orders = graph.tables.iter().find(|t| t.schema == "shop" && t.name == "orders").unwrap();
+    assert_eq!(orders.primary_key, ["id"]);
+    assert!(orders.accessible);
+    assert_eq!(orders.columns[1].name, "customer_id");
+    assert_eq!(orders.columns[1].data_type, "bigint");
+    assert!(graph.tables.iter().any(|t| t.schema == "crm" && t.name == "customers"));
+    assert!(!graph.tables.iter().any(|t| t.name == "open_orders" || t.name == "events_2025"));
+    let fk = graph.foreign_keys.iter().find(|fk| fk.name == "shipments_line_fkey").unwrap();
+    assert_eq!(fk.columns, ["order_id", "line_no"]);
+    assert_eq!(fk.ref_columns, fk.columns);
 }
 
 async fn foreign_keys_both_ways(port: u16) {

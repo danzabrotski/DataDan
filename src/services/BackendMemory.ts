@@ -5,7 +5,7 @@
  */
 import { Effect, Layer, Redacted } from "effect"
 import type { DatabaseInfo, ObjectInfo, SchemaInfo } from "../domain/Catalog.ts"
-import type { ConnectionProfile, SessionInfo } from "../domain/Connection.ts"
+import { sameCliTarget, type ConnectionProfile, type SessionInfo } from "../domain/Connection.ts"
 import { type Project, PROJECT_NAME_MAX, type ProjectIcon } from "../domain/Project.ts"
 import type { EditStatement, HistoryEntry, QueryResult, TransactionStatus } from "../domain/Result.ts"
 import { Backend, backendError, type BackendShape, type RunQueryRequest } from "./Backend.ts"
@@ -337,10 +337,11 @@ export const makeMemoryBackend = (options: MemoryOptions = {}): { readonly servi
         state.projects.set(projectId, saved)
         return saved
       })),
+    manageCli: () => Effect.fail(backendError("cli_manage", "invalidInput", "Open the installed Desktop app to manage the CLI.")),
     listConnections: delay(Effect.sync(() =>
       Array.from(state.profiles.values()).map((p) => ({ ...p, hasPassword: state.secrets.has(p.id) }))
     )),
-    saveConnection: (profile, password) =>
+    saveConnection: (profile, password, cliAccess) =>
       delay(Effect.suspend(() => {
         if (!state.projects.has(profile.projectId)) {
           return Effect.fail(projectError("connections_save", "This connection's project doesn't exist any more.", "Choose another project for the connection."))
@@ -350,6 +351,7 @@ export const makeMemoryBackend = (options: MemoryOptions = {}): { readonly servi
         const existing = state.profiles.get(profile.id)
         const saved: ConnectionProfile = {
           ...profile,
+          cliAccess: existing && (!sameCliTarget(existing, profile) || password._tag !== "Keep") ? "disabled" : cliAccess ?? existing?.cliAccess ?? "disabled",
           hasPassword: state.secrets.has(profile.id),
           createdAt: existing?.createdAt ?? now(),
           updatedAt: now()
@@ -364,7 +366,7 @@ export const makeMemoryBackend = (options: MemoryOptions = {}): { readonly servi
         if (existing === undefined) return Effect.fail(backendError("connections_duplicate", "invalidInput", "That connection no longer exists."))
         const secret = state.secrets.get(id)
         if (secret !== undefined) state.secrets.set(newId, secret)
-        const copy = { ...existing, id: newId, name, createdAt: now(), updatedAt: now() }
+        const copy = { ...existing, cliAccess: "disabled" as const, id: newId, name, createdAt: now(), updatedAt: now() }
         state.profiles.set(newId, copy)
         return Effect.succeed(copy)
       })),
@@ -455,6 +457,15 @@ export const makeMemoryBackend = (options: MemoryOptions = {}): { readonly servi
             : `-- ${other.kind} ${other.schema}.${other.name}`
         })
       })),
+    diagram: (sessionId) =>
+      delay(Effect.map(session("catalog_diagram", sessionId), () => ({
+        tables: tables.filter(t => t.info.kind.endsWith("Table") || t.info.kind === "table").map(t => ({
+          schema: t.info.schema, name: t.info.name, kind: t.info.kind, accessible: true,
+          columns: t.columns.map(({ name, dataType }) => ({ name, dataType })),
+          primaryKey: t.columns.filter(c => c.isPrimaryKey).map(c => c.name)
+        })),
+        foreignKeys: tables.flatMap(t => t.foreignKeys)
+      }))),
     completion: (sessionId) =>
       delay(Effect.map(session("catalog_completion", sessionId), () => ({
         defaultSchema: "public",

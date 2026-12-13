@@ -13,18 +13,47 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
-use crate::fsutil::{atomic_write, io_error};
-use crate::model::ConnectionProfileInput;
+use crate::fsutil::{atomic_write, config_lock, io_error};
+use crate::model::{CliAccess, ConnectionProfileInput};
 
 const FILE_VERSION: u32 = 2;
 
 /// Where [`crate::projects::migrate`] keeps a version 1 file, once.
 pub const V1_BACKUP_FILE: &str = "connections.v1.json.bak";
 
+/// Stored in the same atomic replacement as the profile. Even if an older
+/// Desktop edits the target, a previous approval must never follow it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Grant {
+    access: CliAccess,
+    target: ConnectionProfileInput,
+}
+
+fn target(profile: &ConnectionProfileInput) -> ConnectionProfileInput {
+    let mut target = profile.clone();
+    target.name.clear();
+    target.color = crate::model::ColorTag::Gray;
+    target.connect_timeout_sec = 0;
+    target
+}
+
+impl StoredProfile {
+    pub fn cli_access(&self) -> CliAccess {
+        self.grant.as_ref().filter(|g| g.target == target(&self.profile))
+            .map(|g|g.access).unwrap_or_default()
+    }
+
+    pub(crate) fn revoke(&mut self) {
+        self.grant = None;
+    }
+}
+
 /// A profile as stored on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredProfile {
+    #[serde(default, rename = "cliGrant", skip_serializing_if = "Option::is_none")]
+    grant: Option<Grant>,
     #[serde(flatten)]
     pub profile: ConnectionProfileInput,
     pub created_at: String,
@@ -79,7 +108,7 @@ impl ProfileStore {
             .with_detail(e.to_string())
             .with_hint("Fix or move the file aside; DataDan creates a new one on the next save.")
         })?;
-        if file.version > FILE_VERSION {
+        if file.version == 0 || file.version > FILE_VERSION {
             return Err(AppError::storage(format!(
                 "The connections file {} was written by a newer version of DataDan.",
                 self.path.display()
@@ -140,20 +169,45 @@ impl ProfileStore {
         Ok(self.list()?.into_iter().find(|p| p.profile.id == id))
     }
 
+    /// Fail closed if Desktop exits during a keychain change. Never let
+    /// the old target use a password intended for a replacement endpoint.
+    pub fn revoke_cli(&self, id: &str) -> Result<(), AppError> {
+        let _file = config_lock(self.path.parent().unwrap(), true)?;
+        let _guard = self.lock.lock().unwrap();
+        let mut profiles = self.read()?;
+        if let Some(p) = profiles.iter_mut().find(|p| p.profile.id == id && p.grant.is_some()) {
+            p.revoke();
+            p.updated_at = now_rfc3339();
+            self.write(profiles)?;
+        }
+        Ok(())
+    }
+
     /// Inserts or replaces by id; keeps `createdAt` of an existing profile.
     pub fn upsert(&self, profile: ConnectionProfileInput) -> Result<StoredProfile, AppError> {
+        self.save(profile, None)
+    }
+
+    pub fn save(&self, profile: ConnectionProfileInput, access: Option<CliAccess>) -> Result<StoredProfile, AppError> {
+        let _file = config_lock(self.path.parent().unwrap(), true)?;
         let _guard = self.lock.lock().unwrap();
         let mut profiles = self.read()?;
         let now = now_rfc3339();
+        let grant = |level| (level != CliAccess::Disabled).then(|| Grant { access: level, target: target(&profile) });
         let stored = match profiles.iter_mut().find(|p| p.profile.id == profile.id) {
             Some(existing) => {
+                existing.grant = if target(&existing.profile) == target(&profile) {
+                    grant(access.unwrap_or_else(||existing.cli_access()))
+                } else {
+                    None
+                };
                 existing.profile = profile;
                 existing.updated_at = now;
                 existing.clone()
             }
             None => {
                 let stored =
-                    StoredProfile { profile, created_at: now.clone(), updated_at: now };
+                    StoredProfile { grant: grant(access.unwrap_or_default()), profile, created_at: now.clone(), updated_at: now };
                 profiles.push(stored.clone());
                 stored
             }
@@ -164,6 +218,7 @@ impl ProfileStore {
 
     /// Adds a new profile; fails when the id is taken.
     pub fn insert_new(&self, profile: ConnectionProfileInput) -> Result<StoredProfile, AppError> {
+        let _file = config_lock(self.path.parent().unwrap(), true)?;
         let _guard = self.lock.lock().unwrap();
         let mut profiles = self.read()?;
         if profiles.iter().any(|p| p.profile.id == profile.id) {
@@ -173,7 +228,7 @@ impl ProfileStore {
             )));
         }
         let now = now_rfc3339();
-        let stored = StoredProfile { profile, created_at: now.clone(), updated_at: now };
+        let stored = StoredProfile { grant: None, profile, created_at: now.clone(), updated_at: now };
         profiles.push(stored.clone());
         self.write(profiles)?;
         Ok(stored)
@@ -181,6 +236,7 @@ impl ProfileStore {
 
     /// Removes by id; returns whether it existed.
     pub fn remove(&self, id: &str) -> Result<bool, AppError> {
+        let _file = config_lock(self.path.parent().unwrap(), true)?;
         let _guard = self.lock.lock().unwrap();
         let mut profiles = self.read()?;
         let before = profiles.len();

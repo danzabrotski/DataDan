@@ -142,8 +142,8 @@ const itemsOf = (props: typeof CommandPaletteProps.Type, queries: Queries, query
       id: `tab:${tab.id}`,
       section: "Open tabs",
       label: tabTitle(tab),
-      detail: tab._tag === "Console" ? `Console · ${tab.database}` : `${tab.schema} · ${tab._tag === "Data" ? "data" : "structure"}`,
-      icon: tab._tag === "Console" ? "console" : tab._tag === "Structure" ? "structure" : objectIcon(tab.kind),
+      detail: tab._tag === "Console" ? `Console · ${tab.database}` : `${tab.schema} · ${tab._tag.toLowerCase()}`,
+      icon: tab._tag === "Console" ? "console" : tab._tag === "Diagram" ? "foreignKey" : tab._tag === "Structure" ? "structure" : objectIcon(tab.kind),
       color: colorOf(tab.connectionId),
       action: { _tag: "SwitchTab", tabId: tab.id },
       alternate: null

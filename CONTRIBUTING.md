@@ -38,14 +38,16 @@ Run the same checks as CI:
 ```sh
 pnpm typecheck
 pnpm test
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+cargo build --locked -p datadan-cli
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 pnpm test:rust      # needs Docker running
 ```
 
 - Keep each pull request to one change, and say in the description what it
   changes and why.
 - Add or update tests for what you change: Vitest for the frontend, unit tests
-  or the integration tests in `src-tauri/tests/` for the backend.
+  or the integration tests in `src-tauri/tests/` for the backend. See the
+  [CLI verification guide](docs/cli.md#building-and-verifying) for live subprocess tests.
 - Update the README when a feature, shortcut or setup step changes.
 
 ## How the code is organised
@@ -58,7 +60,7 @@ layout. The main rules:
   response is decoded with it.
 - **No engine-specific code in the UI.** SQL and engine details belong in a
   `Dialect` (`src/drivers/`) on the frontend and a `Driver` / `Session`
-  (`src-tauri/src/driver/`) on the backend. To add an engine, see
+  (`crates/datadan-core/src/driver/`) on the backend. To add an engine, see
   [Adding a database engine](README.md#adding-a-database-engine).
 - **Secrets stay in the OS keychain.** The webview never receives a stored
   password, and errors, logs and history never contain one. See

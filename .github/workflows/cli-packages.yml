@@ -1,0 +1,65 @@
+name: CLI package checks
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            bundle: app
+          - os: windows-latest
+            bundle: msi
+          - os: ubuntu-latest
+            bundle: deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev libdbus-1-dev
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri build --bundles ${{ matrix.bundle }} --ci
+      - name: Check macOS bundle
+        if: runner.os == 'macOS'
+        run: |
+          bin=target/release/bundle/macos/DataDan.app/Contents/MacOS
+          test "$(lipo -archs "$bin/datadan-cli")" = "$(lipo -archs "$bin/datadan")"
+          codesign --verify --strict "$bin/datadan-cli"
+          node build/check-packaged-cli.mjs "$bin/datadan-cli"
+      - name: Check Debian package
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb -x target/release/bundle/deb/*.deb "$RUNNER_TEMP/Data Dan"
+          bin="$RUNNER_TEMP/Data Dan/usr/bin"
+          test "$(readelf -h "$bin/datadan-cli" | grep Machine)" = "$(readelf -h "$bin/datadan" | grep Machine)"
+          node build/check-packaged-cli.mjs "$bin/datadan-cli"
+      - name: Check Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem target/release/bundle/msi/*.msi).FullName
+          $destination = Join-Path $env:RUNNER_TEMP 'Data Dan'
+          $install = Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$destination`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "MSI extraction failed" }
+          $cli = (Get-ChildItem $destination -Recurse -Filter datadan-cli.exe).FullName
+          if (!$cli) { throw "Missing CLI" }
+          node build/check-packaged-cli.mjs "$cli"
+      - name: Exercise per-user launcher lifecycle in temporary folders
+        run: cargo test --locked -p datadan --lib cli_install::tests

@@ -29,6 +29,36 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
 
+  cli:
+    name: CLI without Desktop
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev libdbus-1-dev postgresql-client
+      - run: cargo build --locked -p datadan-cli
+      - name: Keep Desktop dependencies out of the CLI
+        run: |
+          cargo tree --locked -p datadan-cli > /tmp/cli-tree
+          if grep -E '(tauri|webkit2gtk|wry|image|reqwest) v' /tmp/cli-tree; then exit 1; fi
+      - name: Exercise CLI v1 against sample PostgreSQL
+        env:
+          DATADAN_TEST_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          psql -v ON_ERROR_STOP=1 -h localhost -p "$DATADAN_TEST_PORT" -U postgres -f dev/initdb/01-sample.sql
+          cargo test --locked -p datadan-cli -p datadan-core
+
   backend:
     name: Backend (clippy, tests)
     runs-on: ubuntu-latest
@@ -53,8 +83,7 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+      - run: node build/stage-cli.mjs --check
+      - run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
       # The integration tests start PostgreSQL in Docker through testcontainers.
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --locked -p datadan --all-features

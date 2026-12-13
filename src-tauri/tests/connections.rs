@@ -278,7 +278,7 @@ async fn keychain_failure_is_secret_store(port: u16) {
     c.secrets.set_failing(true);
     let err = c
         .core
-        .connections_save(SaveConnectionRequest { profile: profile("x", port, SslMode::Require), password: set(PASSWORD) })
+        .connections_save(SaveConnectionRequest { cli_access: None, profile: profile("x", port, SslMode::Require), password: set(PASSWORD) })
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::SecretStore);
@@ -295,7 +295,7 @@ async fn invalid_profiles_are_rejected(port: u16) {
     p.port = 70000;
     let err = c
         .core
-        .connections_save(SaveConnectionRequest { profile: p, password: PasswordChange::Keep })
+        .connections_save(SaveConnectionRequest { cli_access: None, profile: p, password: PasswordChange::Keep })
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);

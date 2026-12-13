@@ -39,6 +39,7 @@ fn json<T: serde::Serialize>(result: Result<T, AppError>) -> Result<Value, AppEr
 
 async fn dispatch(core: &AppCore, command: &str, body: &Value) -> Result<Value, AppError> {
     match command {
+        "cli_manage" => Err(AppError::invalid_input("Open installed Desktop to manage the CLI.")),
         "projects_list" => json(core.projects_list().await),
         "projects_save" => json(core.projects_save(request(body)?).await),
         "projects_delete" => json(core.projects_delete(request(body)?).await),
@@ -58,6 +59,7 @@ async fn dispatch(core: &AppCore, command: &str, body: &Value) -> Result<Value, 
         "catalog_schemas" => json(core.catalog_schemas(request(body)?).await),
         "catalog_objects" => json(core.catalog_objects(request(body)?).await),
         "catalog_details" => json(core.catalog_details(request(body)?).await),
+        "catalog_diagram" => json(core.catalog_diagram(request(body)?).await),
         "catalog_completion" => json(core.catalog_completion(request(body)?).await),
         "query_run" => json(core.query_run(request(body)?).await),
         "query_cancel" => json(core.query_cancel(request(body)?).await),

@@ -124,6 +124,11 @@ pub async fn catalog_details(core: Core<'_>, request: CatalogDetailsRequest) -> 
 }
 
 #[tauri::command]
+pub async fn catalog_diagram(core: Core<'_>, request: CatalogObjectsRequest) -> Result<DiagramCatalog, AppError> {
+    logged("catalog_diagram", core.catalog_diagram(request)).await
+}
+
+#[tauri::command]
 pub async fn catalog_completion(core: Core<'_>, request: SessionRequest) -> Result<CompletionCatalog, AppError> {
     logged("catalog_completion", core.catalog_completion(request)).await
 }
@@ -184,4 +189,11 @@ pub async fn export_query(core: Core<'_>, request: ExportQueryRequest) -> Result
 #[tauri::command]
 pub async fn file_write_text(core: Core<'_>, request: FileWriteTextRequest) -> Result<(), AppError> {
     logged("file_write_text", core.file_write_text(request)).await
+}
+
+#[tauri::command]
+pub async fn cli_manage(core: Core<'_>, request: crate::cli_install::Request) -> Result<crate::cli_install::Status, AppError> {
+    let dir = core.data_dir().to_owned();
+    tokio::task::spawn_blocking(move || crate::cli_install::manage(&dir, request.action))
+        .await.map_err(crate::error::join_error)?
 }

@@ -12,7 +12,7 @@ import { type Theme, tabTitle, type WorkspaceTab } from "../domain/Workspace.ts"
 import { objectIcon } from "../features/explorer/tree.ts"
 
 const tabIcon = (tab: WorkspaceTab): IconName =>
-  tab._tag === "Console" ? "console" : tab._tag === "Structure" ? "structure" : objectIcon(tab.kind)
+  tab._tag === "Console" ? "console" : tab._tag === "Diagram" ? "foreignKey" : tab._tag === "Structure" ? "structure" : objectIcon(tab.kind)
 
 const nextTheme: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" }
 const themeIcon: Record<Theme, IconName> = { system: "systemTheme", light: "light", dark: "dark" }
@@ -36,6 +36,7 @@ export const TabBar = <M>(h: Html.H<M>, options: {
   readonly onToggleQueries: M
   readonly onNewConsole: M
   readonly onOpenPalette: M
+  readonly onSettings: M
   readonly theme: Theme
   readonly onPickTheme: (theme: Theme) => M
 }) =>
@@ -73,7 +74,7 @@ export const TabBar = <M>(h: Html.H<M>, options: {
                 id: h.id("tab", tab.id),
                 "aria-selected": active ? "true" : "false",
                 "aria-controls": h.id("panel", tab.id),
-                title: tab._tag === "Console" ? `${title} · ${tab.database}` : `${tab.schema}.${tab.name} · ${tab.database}`,
+                title: tab._tag === "Console" || tab._tag === "Diagram" ? `${title} · ${tab.database}` : `${tab.schema}.${tab.name} · ${tab.database}`,
                 tabindex: active ? "0" : "-1"
               })
               .on("click", options.onSelect(tab.id))
@@ -103,6 +104,7 @@ export const TabBar = <M>(h: Html.H<M>, options: {
           active: options.queriesVisible, size: "sm", tooltipSide: "left"
         }).attr("aria-expanded", options.queriesVisible ? "true" : "false").on("click", options.onToggleQueries),
         IconButton(h, { icon: "search", label: "Search", shortcut: "⌘K", size: "sm", tooltipSide: "left" }).on("click", options.onOpenPalette),
+        IconButton(h, { icon: "tuning", label: "Settings", size: "sm", tooltipSide: "left" }).on("click", options.onSettings),
         IconButton(h, { icon: themeIcon[options.theme], label: themeLabel[options.theme], size: "sm", tooltipSide: "left" })
           .on("click", options.onPickTheme(nextTheme[options.theme]))
       )

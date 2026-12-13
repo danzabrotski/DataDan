@@ -431,3 +431,29 @@
     opacity: 1;
   }
 }
+
+.er-diagram {
+  @apply flex min-h-0 flex-1 flex-col text-sm;
+  > div {
+    @apply flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-bg px-2 py-1.5;
+  }
+  > svg {
+    @apply min-h-0 flex-1 cursor-grab touch-none bg-bg-subtle;
+    background-image: radial-gradient(var(--border) 0.9px, transparent 1px);
+    background-size: 18px 18px;
+  }
+  > svg:active { cursor: grabbing; }
+  button, input, select {
+    @apply h-7 rounded-md border border-border bg-bg px-2 text-xs;
+  }
+  button:hover:enabled { background: var(--bg-hover); }
+  :disabled { opacity: 0.5; }
+  select, input { width: 11rem; }
+  select { text-overflow: ellipsis; }
+  [aria-label="Layout name"], [aria-label="Saved layouts"] { width: 8rem; }
+  span { @apply w-10 text-center text-xs tabular-nums text-fg-muted; }
+  > [role="status"] {
+    @apply max-h-20 overflow-auto border-t border-border text-xs text-fg-muted;
+    overflow-wrap: anywhere;
+  }
+}
